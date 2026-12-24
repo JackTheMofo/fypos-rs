@@ -70,7 +70,15 @@ fn load_runtime() -> (Config, Arc<etw::DecoyPathIndex>, Arc<responder::Responder
 
 fn run_console() -> Result<()> {
     let (config, index, responder) = load_runtime();
-    let _updater = updater::Updater::new(config.auto_update_enabled);
+    let updater = updater::Updater::new(config.auto_update_enabled);
+    if config.auto_update_enabled {
+        let notifier = notify::Notifier::new(config.notifications_enabled);
+        std::thread::spawn(move || {
+            if let Err(err) = updater.check_for_updates(&notifier) {
+                tracing::debug!(%err, "background update check failed");
+            }
+        });
+    }
 
     eprintln!(
         "FYPOS daemon starting in console mode (monitoring={}, freeze_on_hit={}, decoys={})",
@@ -148,7 +156,15 @@ fn run_service() -> Result<()> {
     status_handle.set_service_status(status(ServiceState::StartPending, ServiceControlAccept::empty()))?;
 
     let (config, index, responder) = load_runtime();
-    let _updater = updater::Updater::new(config.auto_update_enabled);
+    let updater = updater::Updater::new(config.auto_update_enabled);
+    if config.auto_update_enabled {
+        let notifier = notify::Notifier::new(config.notifications_enabled);
+        std::thread::spawn(move || {
+            if let Err(err) = updater.check_for_updates(&notifier) {
+                tracing::debug!(%err, "background update check failed");
+            }
+        });
+    }
 
     let monitor = if config.monitoring_enabled {
         Some(etw::EtwMonitor::start(index, responder)?)

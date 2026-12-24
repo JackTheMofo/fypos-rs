@@ -49,6 +49,15 @@ impl Notifier {
         );
     }
 
+    /// Notify that a newer FYPOS release is available on GitHub Releases.
+    #[allow(dead_code)]
+    pub fn notify_update_available(&self, current_version: &str, latest_tag: &str) {
+        self.send_toast(
+            "FYPOS: Update Available",
+            &format!("Version {latest_tag} is available (installed: v{current_version})."),
+        );
+    }
+
     fn send_toast(&self, title: &str, body: &str) {
         if !self.enabled {
             return;
