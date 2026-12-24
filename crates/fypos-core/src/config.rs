@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -28,6 +29,9 @@ pub struct Config {
     pub auto_update_enabled: bool,
     /// Enabled decoy IDs from `specs/decoys.toml`. Empty means use spec defaults.
     pub enabled_decoys: Vec<String>,
+    /// Optional manual path overrides configured in the UI (`decoy_id -> root_or_file_path`).
+    #[serde(default)]
+    pub custom_decoy_paths: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -38,6 +42,7 @@ impl Default for Config {
             notifications_enabled: true,
             auto_update_enabled: false,
             enabled_decoys: Vec::new(),
+            custom_decoy_paths: BTreeMap::new(),
         }
     }
 }

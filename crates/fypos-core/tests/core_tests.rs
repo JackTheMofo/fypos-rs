@@ -243,6 +243,7 @@ fn config_and_events_jsonl_round_trip() {
         notifications_enabled: false,
         auto_update_enabled: true,
         enabled_decoys: vec!["brave".to_string(), "steam".to_string()],
+        custom_decoy_paths: Default::default(),
     };
     cfg.save(&cfg_path).unwrap();
     let loaded_cfg = Config::load(&cfg_path).unwrap();

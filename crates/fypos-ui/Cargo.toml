@@ -9,4 +9,5 @@ anyhow.workspace = true
 eframe.workspace = true
 egui.workspace = true
 fypos-core.workspace = true
+rfd.workspace = true
 tracing.workspace = true
