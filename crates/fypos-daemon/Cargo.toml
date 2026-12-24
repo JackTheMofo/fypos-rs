@@ -1,0 +1,13 @@
+[package]
+name = "fypos-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ferrisetw.workspace = true
+fypos-core.workspace = true
+tracing.workspace = true
+windows.workspace = true
+windows-service.workspace = true

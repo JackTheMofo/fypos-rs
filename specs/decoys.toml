@@ -1,0 +1,1069 @@
+# Windows decoy and bait file paths, folder layouts, and filenames.
+# Extracted as pure declarative data from reference bait definitions.
+
+[variables]
+home = "%USERPROFILE%"
+roaming = "%APPDATA%"
+local = "%LOCALAPPDATA%"
+documents = "%USERPROFILE%\\Documents"
+desktop = "%USERPROFILE%\\Desktop"
+program_files = "%ProgramFiles%"
+program_files_x86 = "%ProgramFiles(x86)%"
+# Per-entry placeholders used in file paths below:
+#   {root}            entry's root folder
+#   {user-data}       entry's browser user-data folder
+#   {inside}          real browser data folder holding an embedded fake profile
+#   {within}          real app folder holding an experimental inner bait file
+#   {decoy-browser}   user-data folder of the first selected host browser from `requires`
+#   {extra-profile}   generated profile folder name inside a real browser
+#   {firefox-default} generated Firefox profile folder name
+#   {inner-first:<id>} first-in-line LevelDB filename inside a real Discord folder
+#   {leveldb:<id>:<default>} LevelDB sequence filename (e.g. 000003.log / 000005.ldb)
+#   {pick:<key>:<pool>} filename chosen from [pools.<pool>]
+
+[naming]
+chromium_extra_profile_pattern = "Profile <N>"
+chromium_extra_profile_default_min = 21
+chromium_extra_profile_default_max = 38
+chromium_extra_profile_margin_above_created = 8
+chromium_extra_profile_min_base = 12
+firefox_default_profile_fallback = "w7d2kq9p.default-release-1"
+firefox_default_profile_pattern = "<8 alnum lowercase>.default-release-1"
+inner_leveldb_prefix = "000000-"
+inner_leveldb_ext = ".ldb"
+inner_leveldb_pool_size = 40 # "000000-1.ldb" .. "000000-40.ldb"
+leveldb_sequence_pattern = "0000<2 digits><ext>"
+chromium_update_snapshots_folder = "Snapshots"
+chromium_update_snapshot_files = [
+    "preferences",
+    "secure preferences",
+    "history",
+    "favicons",
+    "top sites",
+    "bookmarks",
+    "accountbookmarks",
+    "google profile picture.png",
+    "affiliation database",
+    "login data",
+    "login data for account",
+    "web data",
+    "cookies",
+    "google profile.ico",
+]
+
+[pools]
+first-profile = [
+    "Backup Default",
+    "Account Profile",
+    "Backup Profile",
+    "Business Profile",
+    "Copy of Default",
+    "Archive Profile",
+    "Alt Profile",
+    "Admin Profile",
+]
+passwords = [
+    "passwords.txt",
+    "my passwords.txt",
+    "Passwords.txt",
+    "password list.txt",
+    "logins and passwords.txt",
+    "pass.txt",
+    "accounts and passwords.txt",
+    "passwords backup.txt",
+]
+seed = [
+    "wallet recovery phrase.txt",
+    "seed phrase.txt",
+    "metamask seed.txt",
+    "crypto wallet seed.txt",
+    "ledger recovery phrase.txt",
+    "wallet backup seed.txt",
+]
+codes = [
+    "google backup codes.txt",
+    "2fa backup codes.txt",
+    "backup-codes.txt",
+    "google 2fa codes.txt",
+]
+kdbx = [
+    "Passwords.kdbx",
+    "Database.kdbx",
+    "keepass.kdbx",
+    "Personal.kdbx",
+    "passwords backup.kdbx",
+]
+rdp = [
+    "work pc.rdp",
+    "office.rdp",
+    "office desktop.rdp",
+    "remote desktop.rdp",
+    "work computer.rdp",
+    "server.rdp",
+]
+ovpn = [
+    "office.ovpn",
+    "work-vpn.ovpn",
+    "client.ovpn",
+    "home-vpn.ovpn",
+    "vpn-config.ovpn",
+]
+ssh = [
+    "id_rsa_backup_2023",
+    "id_rsa.bak",
+    "id_rsa.old",
+    "id_rsa_backup",
+    "id_rsa.orig",
+    "old_id_rsa",
+    "id_rsa_work",
+]
+ssfn = [
+    "ssfn5874302918846521937",
+    "ssfn1189263357702198445",
+    "ssfn7720419983365147021",
+    "ssfn3346615720985531184",
+    "ssfn9052174463309826627",
+    "ssfn2618837049921574409",
+]
+
+[browser_secrets]
+passwords_files = ["Login Data", "logins.json", "logins.db", "key4.db"]
+chromium = [
+    "Local State",
+    "*/Login Data",
+    "*/Login Data For Account",
+    "*/Ya Passman Data",
+    "*/Cookies",
+    "*/Network/Cookies",
+    "*/Web Data",
+    "*/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/*",
+]
+firefox = [
+    "*/logins.json",
+    "*/logins.db",
+    "*/key4.db",
+    "*/cookies.sqlite",
+]
+
+[[chromium_wallet_addons]]
+name = "MetaMask"
+path = "*/Local Extension Settings/ejbalbakoplchlghecdalmeeeajnimhm/*"
+
+[[chromium_wallet_addons]]
+name = "Phantom"
+path = "*/Local Extension Settings/bfnaelmomeimhlpmgjnjophhpkkoljpa/*"
+
+[[chromium_wallet_addons]]
+name = "Coinbase Wallet"
+path = "*/Local Extension Settings/hnfanknocfeofbddgcijnmhnfnkdnaad/*"
+
+[[chromium_wallet_addons]]
+name = "Trust Wallet"
+path = "*/Local Extension Settings/egjidjbpglichdcondbcbdnbeeppgdph/*"
+
+[[chromium_wallet_addons]]
+name = "Rabby"
+path = "*/Local Extension Settings/acmacodkjbdgmoleebolmdjonilkdbch/*"
+
+[[chromium_wallet_addons]]
+name = "OKX Wallet"
+path = "*/Local Extension Settings/mcohilncbfahbmgdjkbpemcciiolgcge/*"
+
+[[chromium_wallet_addons]]
+name = "Keplr"
+path = "*/Local Extension Settings/dmkamcknogkgcdfhhbddcghachkejeap/*"
+
+[[chromium_wallet_addons]]
+name = "Ronin Wallet"
+path = "*/Local Extension Settings/fnjhmkhhmkbjkkabndcnnogagogbneec/*"
+
+[[chromium_wallet_addons]]
+name = "TronLink"
+path = "*/Local Extension Settings/ibnejdfjmmkpcnlpebklmnkoeoihofec/*"
+
+[[chromium_wallet_addons]]
+name = "Binance Wallet"
+path = "*/Local Extension Settings/fhbohimaelbohpjbbldcngcnapndodjp/*"
+
+[[chromium_wallet_addons]]
+name = "Exodus Web3 Wallet"
+path = "*/Local Extension Settings/aholpfdialjgjfhomihkjbmgjidlcdno/*"
+
+[[chromium_wallet_addons]]
+name = "Solflare"
+path = "*/Local Extension Settings/bhhhlbepdkbapadjdnnojkbgioiodbic/*"
+
+[[chromium_wallet_addons]]
+name = "Backpack"
+path = "*/Local Extension Settings/aflkmfhebedbjioipglgcbcmnbpgliof/*"
+
+[[chromium_wallet_addons]]
+name = "Bitget Wallet"
+path = "*/Local Extension Settings/jiidiaalihmmhddjgbnbgdfflelocpak/*"
+
+[[chromium_wallet_addons]]
+name = "Coin98"
+path = "*/Local Extension Settings/aeachknmefphepccionboohckonoeemg/*"
+
+[[chromium_wallet_addons]]
+name = "Yoroi"
+path = "*/Local Extension Settings/ffnbelfdoeiohenkjibnmadjiehjhajb/*"
+
+[[firefox_wallet_addons]]
+name = "MetaMask"
+addon_id = "webextension@metamask.io"
+
+[[firefox_wallet_addons]]
+name = "Phantom"
+addon_id = "{7c42eea1-b3e4-4be4-a56f-82a5852b12dc}"
+
+[[firefox_wallet_addons]]
+name = "Keplr"
+addon_id = "keplr-extension@keplr.app"
+
+[[firefox_wallet_addons]]
+name = "Ronin Wallet"
+addon_id = "ronin-wallet@axieinfinity.com"
+
+[[firefox_wallet_addons]]
+name = "Solflare"
+addon_id = "{6d72262a-b243-4dc6-8f4f-be96c74e0a86}"
+
+[[firefox_wallet_addons]]
+name = "Yoroi"
+addon_id = "{530f7c6c-6077-4703-8f71-cb368c663e35}"
+
+# ---- Standalone decoy/bait files ----
+
+[[decoys]]
+id = "home-passwords"
+category = "Files"
+kind = "file"
+default = true
+hideable = true
+files = [
+    { role = "password-list", audit = true, text = true, path = "{home}/{pick:passwords-home:passwords}" },
+]
+
+[[decoys]]
+id = "documents-passwords"
+category = "Files"
+kind = "file"
+default = true
+hideable = true
+files = [
+    { role = "password-list", audit = true, text = true, path = "{documents}/{pick:passwords-documents:passwords}" },
+]
+
+[[decoys]]
+id = "desktop-passwords"
+category = "Files"
+kind = "file"
+default = true
+hideable = true
+files = [
+    { role = "password-list", audit = true, text = true, path = "{desktop}/{pick:passwords-desktop:passwords}" },
+]
+
+[[decoys]]
+id = "seed-phrase"
+category = "Files"
+kind = "file"
+default = true
+hideable = true
+files = [
+    { role = "seed-phrase", audit = true, text = true, path = "{documents}/{pick:seed:seed}" },
+]
+
+[[decoys]]
+id = "backup-codes"
+category = "Files"
+kind = "file"
+default = true
+hideable = true
+files = [
+    { role = "backup-codes", audit = true, text = true, path = "{documents}/{pick:codes:codes}" },
+]
+
+[[decoys]]
+id = "keepass"
+category = "Files"
+kind = "file"
+default = true
+files = [
+    { role = "keepass", audit = true, text = false, path = "{documents}/{pick:kdbx:kdbx}" },
+]
+
+[[decoys]]
+id = "rdp-file"
+category = "Files"
+kind = "file"
+default = true
+files = [
+    { role = "rdp-file", audit = true, text = true, path = "{documents}/{pick:rdp:rdp}" },
+]
+
+# ---- Browsers (decoy profiles for uninstalled browsers) ----
+
+[[decoys]]
+id = "brave"
+category = "Browsers"
+kind = "decoy"
+default = true
+root = "{local}/BraveSoftware/Brave-Browser"
+user_data = "{local}/BraveSoftware/Brave-Browser/User Data"
+markers = [
+    "{local}/BraveSoftware/Brave-Browser/Application/brave.exe",
+    "{program-files}/BraveSoftware/Brave-Browser/Application/brave.exe",
+    "{program-files-x86}/BraveSoftware/Brave-Browser/Application/brave.exe",
+]
+owners = ["brave.exe"]
+signer = "Brave Software"
+files = [
+    { role = "local-state", audit = true, text = false, path = "{user-data}/Local State" },
+    { role = "login-data", audit = true, text = false, path = "{user-data}/Default/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{user-data}/Default/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{user-data}/Default/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{user-data}/Default/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{user-data}/Default/Local Storage/leveldb/{leveldb:brave-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{user-data}/Default/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "opera"
+category = "Browsers"
+kind = "decoy"
+default = true
+root = "{roaming}/Opera Software"
+markers = [
+    "{local}/Programs/Opera/opera.exe",
+    "{local}/Programs/Opera/launcher.exe",
+    "{local}/Programs/Opera GX/opera.exe",
+    "{program-files}/Opera/opera.exe",
+]
+owners = ["opera.exe", "launcher.exe"]
+signer = "Opera Norway"
+files = [
+    { role = "local-state", audit = true, text = false, path = "{roaming}/Opera Software/Opera Stable/Local State" },
+    { role = "login-data", audit = true, text = false, path = "{roaming}/Opera Software/Opera Stable/Default/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{roaming}/Opera Software/Opera Stable/Default/Network/Cookies" },
+    { role = "discord-web-log", audit = true, text = false, path = "{roaming}/Opera Software/Opera Stable/Default/Local Storage/leveldb/{leveldb:opera-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{roaming}/Opera Software/Opera Stable/Default/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "opera-gx"
+category = "Browsers"
+kind = "decoy"
+default = true
+root = "{roaming}/Opera Software/Opera GX Stable"
+markers = [
+    "{local}/Programs/Opera GX/opera.exe",
+    "{local}/Programs/Opera GX/launcher.exe",
+]
+owners = ["opera.exe", "launcher.exe"]
+signer = "Opera Norway"
+files = [
+    { role = "local-state", audit = true, text = false, path = "{root}/Local State" },
+    { role = "login-data", audit = true, text = false, path = "{root}/Default/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{root}/Default/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{root}/Default/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{root}/Default/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{root}/Default/Local Storage/leveldb/{leveldb:opera-gx-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{root}/Default/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "vivaldi"
+category = "Browsers"
+kind = "decoy"
+default = true
+root = "{local}/Vivaldi"
+user_data = "{local}/Vivaldi/User Data"
+markers = [
+    "{local}/Vivaldi/Application/vivaldi.exe",
+    "{program-files}/Vivaldi/Application/vivaldi.exe",
+]
+owners = ["vivaldi.exe"]
+signer = "Vivaldi Technologies"
+files = [
+    { role = "local-state", audit = true, text = false, path = "{user-data}/Local State" },
+    { role = "login-data", audit = true, text = false, path = "{user-data}/Default/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{user-data}/Default/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{user-data}/Default/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{user-data}/Default/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{user-data}/Default/Local Storage/leveldb/{leveldb:vivaldi-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{user-data}/Default/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "yandex"
+category = "Browsers"
+kind = "decoy"
+default = true
+root = "{local}/Yandex"
+user_data = "{local}/Yandex/YandexBrowser/User Data"
+markers = [
+    "{local}/Yandex/YandexBrowser/Application/browser.exe",
+]
+owners = ["browser.exe"]
+signer = "YANDEX"
+files = [
+    { role = "local-state", audit = true, text = false, path = "{user-data}/Local State" },
+    { role = "login-data", audit = true, text = false, path = "{user-data}/Default/Ya Passman Data" },
+    { role = "cookies", audit = true, text = false, path = "{user-data}/Default/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{user-data}/Default/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{user-data}/Default/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{user-data}/Default/Local Storage/leveldb/{leveldb:yandex-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{user-data}/Default/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "amigo"
+category = "Browsers"
+kind = "decoy"
+default = true
+root = "{local}/Amigo"
+user_data = "{local}/Amigo/User Data"
+markers = [
+    "{local}/Amigo/Application/amigo.exe",
+]
+owners = ["amigo.exe"]
+signer = "Mail.Ru"
+files = [
+    { role = "local-state", audit = true, text = false, path = "{user-data}/Local State" },
+    { role = "login-data", audit = true, text = false, path = "{user-data}/Default/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{user-data}/Default/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{user-data}/Default/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{user-data}/Default/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{user-data}/Default/Local Storage/leveldb/{leveldb:amigo-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{user-data}/Default/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "firefox"
+category = "Browsers"
+kind = "decoy"
+default = false
+root = "{roaming}/Mozilla/Firefox"
+markers = [
+    "{program-files}/Mozilla Firefox/firefox.exe",
+    "{program-files-x86}/Mozilla Firefox/firefox.exe",
+]
+owners = ["firefox.exe"]
+signer = "Mozilla"
+files = [
+    { role = "firefox-profiles-ini", audit = false, text = false, path = "{root}/profiles.ini" },
+    { role = "firefox-logins", audit = true, text = false, path = "{root}/Profiles/{firefox-default}/logins.json" },
+    { role = "firefox-logins-db", audit = true, text = false, path = "{root}/Profiles/{firefox-default}/logins.db" },
+    { role = "firefox-key4", audit = true, text = false, path = "{root}/Profiles/{firefox-default}/key4.db" },
+    { role = "firefox-cookies", audit = true, text = false, path = "{root}/Profiles/{firefox-default}/cookies.sqlite" },
+]
+
+# ---- Browsers (embedded fake profiles inside installed browsers) ----
+
+[[decoys]]
+id = "chrome-profile"
+category = "Browsers"
+kind = "decoy"
+default = true
+inside = "{local}/Google/Chrome/User Data"
+hosts = [
+    "{program-files}/Google/Chrome/Application/chrome.exe",
+    "{program-files-x86}/Google/Chrome/Application/chrome.exe",
+    "{local}/Google/Chrome/Application/chrome.exe",
+]
+owners = ["chrome.exe"]
+signer = "Google"
+files = [
+    { role = "login-data", audit = true, text = false, path = "{inside}/{extra-profile}/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{inside}/{extra-profile}/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{inside}/{extra-profile}/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{inside}/{extra-profile}/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/{leveldb:chrome-profile-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "chrome-first"
+category = "Browsers"
+kind = "decoy"
+default = true
+first_in_line = true
+inside = "{local}/Google/Chrome/User Data"
+hosts = [
+    "{program-files}/Google/Chrome/Application/chrome.exe",
+    "{program-files-x86}/Google/Chrome/Application/chrome.exe",
+    "{local}/Google/Chrome/Application/chrome.exe",
+]
+owners = ["chrome.exe"]
+signer = "Google"
+files = [
+    { role = "login-data", audit = true, text = false, path = "{inside}/{extra-profile}/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{inside}/{extra-profile}/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{inside}/{extra-profile}/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{inside}/{extra-profile}/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/{leveldb:chrome-first-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "edge-profile"
+category = "Browsers"
+kind = "decoy"
+default = true
+inside = "{local}/Microsoft/Edge/User Data"
+hosts = [
+    "{program-files-x86}/Microsoft/Edge/Application/msedge.exe",
+    "{program-files}/Microsoft/Edge/Application/msedge.exe",
+]
+owners = ["msedge.exe"]
+signer = "Microsoft"
+files = [
+    { role = "login-data", audit = true, text = false, path = "{inside}/{extra-profile}/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{inside}/{extra-profile}/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{inside}/{extra-profile}/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{inside}/{extra-profile}/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/{leveldb:edge-profile-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "edge-first"
+category = "Browsers"
+kind = "decoy"
+default = true
+first_in_line = true
+inside = "{local}/Microsoft/Edge/User Data"
+hosts = [
+    "{program-files-x86}/Microsoft/Edge/Application/msedge.exe",
+    "{program-files}/Microsoft/Edge/Application/msedge.exe",
+]
+owners = ["msedge.exe"]
+signer = "Microsoft"
+files = [
+    { role = "login-data", audit = true, text = false, path = "{inside}/{extra-profile}/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{inside}/{extra-profile}/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{inside}/{extra-profile}/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{inside}/{extra-profile}/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/{leveldb:edge-first-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "brave-profile"
+category = "Browsers"
+kind = "decoy"
+default = true
+inside = "{local}/BraveSoftware/Brave-Browser/User Data"
+hosts = [
+    "{program-files}/BraveSoftware/Brave-Browser/Application/brave.exe",
+    "{program-files-x86}/BraveSoftware/Brave-Browser/Application/brave.exe",
+    "{local}/BraveSoftware/Brave-Browser/Application/brave.exe",
+]
+owners = ["brave.exe"]
+signer = "Brave Software"
+files = [
+    { role = "login-data", audit = true, text = false, path = "{inside}/{extra-profile}/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{inside}/{extra-profile}/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{inside}/{extra-profile}/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{inside}/{extra-profile}/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/{leveldb:brave-profile-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "brave-first"
+category = "Browsers"
+kind = "decoy"
+default = true
+first_in_line = true
+inside = "{local}/BraveSoftware/Brave-Browser/User Data"
+hosts = [
+    "{program-files}/BraveSoftware/Brave-Browser/Application/brave.exe",
+    "{program-files-x86}/BraveSoftware/Brave-Browser/Application/brave.exe",
+    "{local}/BraveSoftware/Brave-Browser/Application/brave.exe",
+]
+owners = ["brave.exe"]
+signer = "Brave Software"
+files = [
+    { role = "login-data", audit = true, text = false, path = "{inside}/{extra-profile}/Login Data" },
+    { role = "cookies", audit = true, text = false, path = "{inside}/{extra-profile}/Network/Cookies" },
+    { role = "web-data", audit = true, text = false, path = "{inside}/{extra-profile}/Web Data" },
+    { role = "preferences", audit = false, text = false, path = "{inside}/{extra-profile}/Preferences" },
+    { role = "discord-web-log", audit = true, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/{leveldb:brave-first-web:000003.log}" },
+    { role = "leveldb-current", audit = false, text = false, path = "{inside}/{extra-profile}/Local Storage/leveldb/CURRENT" },
+]
+
+[[decoys]]
+id = "firefox-profile"
+category = "Browsers"
+kind = "decoy"
+default = true
+inside = "{roaming}/Mozilla/Firefox"
+profiles = "profiles.ini"
+profile_dir = "Profiles"
+hosts = [
+    "{program-files}/Mozilla Firefox/firefox.exe",
+    "{program-files-x86}/Mozilla Firefox/firefox.exe",
+    "{local}/Mozilla Firefox/firefox.exe",
+    "{program-files}/Firefox Developer Edition/firefox.exe",
+    "{program-files}/Firefox Nightly/firefox.exe",
+]
+owners = ["firefox", "firefox-bin", "firefox-esr", "firefox.exe"]
+signer = "Mozilla"
+files = [
+    { role = "firefox-logins", audit = true, text = false, path = "{inside}/Profiles/{extra-profile}/logins.json" },
+    { role = "firefox-logins-db", audit = true, text = false, path = "{inside}/Profiles/{extra-profile}/logins.db" },
+    { role = "firefox-key4", audit = true, text = false, path = "{inside}/Profiles/{extra-profile}/key4.db" },
+    { role = "firefox-cookies", audit = true, text = false, path = "{inside}/Profiles/{extra-profile}/cookies.sqlite" },
+    { role = "firefox-times", audit = false, text = false, path = "{inside}/Profiles/{extra-profile}/times.json" },
+]
+
+# ---- Crypto wallets ----
+
+[[decoys]]
+id = "metamask"
+category = "Wallets"
+kind = "decoy"
+default = true
+requires = ["vivaldi", "yandex", "brave"]
+files = [
+    { role = "metamask-log", audit = true, text = false, path = "{decoy-browser}/Default/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/{leveldb:metamask:000003.log}" },
+    { role = "leveldb-current", audit = true, text = false, path = "{decoy-browser}/Default/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/CURRENT" },
+    { role = "empty", audit = false, text = false, path = "{decoy-browser}/Default/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/LOCK" },
+    { role = "leveldb-manifest", audit = false, text = false, path = "{decoy-browser}/Default/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/MANIFEST-000001" },
+]
+
+[[decoys]]
+id = "exodus"
+category = "Wallets"
+kind = "decoy"
+default = true
+root = "{roaming}/Exodus"
+markers = ["{local}/exodus/Exodus.exe"]
+owners = ["exodus.exe"]
+signer = "Exodus Movement"
+files = [
+    { role = "exodus-seco", audit = true, text = false, path = "{root}/exodus.wallet/seed.seco" },
+    { role = "exodus-passphrase", audit = true, text = false, path = "{root}/exodus.wallet/passphrase.json" },
+    { role = "exodus-seco", audit = true, text = false, path = "{root}/exodus.wallet/info.seco" },
+]
+
+[[decoys]]
+id = "electrum"
+category = "Wallets"
+kind = "decoy"
+default = true
+root = "{roaming}/Electrum"
+markers = [
+    "{program-files-x86}/Electrum/*.exe",
+    "{program-files}/Electrum/*.exe",
+]
+signer = "Electrum"
+files = [
+    { role = "electrum-wallet", audit = true, text = false, path = "{root}/wallets/default_wallet" },
+]
+
+[[decoys]]
+id = "atomic"
+category = "Wallets"
+kind = "decoy"
+default = true
+root = "{roaming}/atomic"
+markers = ["{local}/Programs/atomic/Atomic Wallet.exe"]
+owners = ["atomic wallet.exe"]
+signer = "Atomic"
+files = [
+    { role = "atomic-log", audit = true, text = false, path = "{root}/Local Storage/leveldb/{leveldb:atomic:000003.log}" },
+    { role = "leveldb-current", audit = true, text = false, path = "{root}/Local Storage/leveldb/CURRENT" },
+]
+
+# ---- Discord, messaging, remote access & gaming ----
+
+[[decoys]]
+id = "telegram"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{roaming}/Telegram Desktop"
+markers = ["{roaming}/Telegram Desktop/Telegram.exe"]
+owners = ["telegram.exe"]
+signer = "Telegram"
+files = [
+    { role = "telegram-tdf", audit = true, text = false, path = "{root}/tdata/key_datas" },
+    { role = "telegram-tdf", audit = true, text = false, path = "{root}/tdata/D877F783D5D3EF8C/maps" },
+    { role = "telegram-tdf", audit = true, text = false, path = "{root}/tdata/D877F783D5D3EF8Cs" },
+]
+
+[[decoys]]
+id = "discord"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{roaming}/discord"
+markers = ["{local}/Discord/Update.exe"]
+owners = ["discord.exe", "update.exe"]
+signer = "Discord"
+files = [
+    { role = "discord-ldb", audit = true, text = false, path = "{root}/Local Storage/leveldb/{leveldb:discord:000005.ldb}" },
+    { role = "leveldb-current", audit = true, text = false, path = "{root}/Local Storage/leveldb/CURRENT" },
+    { role = "empty", audit = false, text = false, path = "{root}/Local Storage/leveldb/LOCK" },
+    { role = "discord-local-state", audit = true, text = false, path = "{root}/Local State" },
+]
+
+[[decoys]]
+id = "discord-ptb"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{roaming}/discordptb"
+markers = ["{local}/DiscordPTB/Update.exe"]
+owners = ["discordptb.exe", "update.exe"]
+signer = "Discord"
+files = [
+    { role = "discord-ldb", audit = true, text = false, path = "{root}/Local Storage/leveldb/{leveldb:discord-ptb:000005.ldb}" },
+    { role = "leveldb-current", audit = true, text = false, path = "{root}/Local Storage/leveldb/CURRENT" },
+    { role = "empty", audit = false, text = false, path = "{root}/Local Storage/leveldb/LOCK" },
+    { role = "discord-local-state", audit = true, text = false, path = "{root}/Local State" },
+]
+
+[[decoys]]
+id = "discord-canary"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{roaming}/discordcanary"
+markers = ["{local}/DiscordCanary/Update.exe"]
+owners = ["discordcanary.exe", "update.exe"]
+signer = "Discord"
+files = [
+    { role = "discord-ldb", audit = true, text = false, path = "{root}/Local Storage/leveldb/{leveldb:discord-canary:000005.ldb}" },
+    { role = "leveldb-current", audit = true, text = false, path = "{root}/Local Storage/leveldb/CURRENT" },
+    { role = "empty", audit = false, text = false, path = "{root}/Local Storage/leveldb/LOCK" },
+    { role = "discord-local-state", audit = true, text = false, path = "{root}/Local State" },
+]
+
+[[decoys]]
+id = "inner-discord"
+category = "Apps"
+kind = "decoy"
+default = false
+experimental = "discord-inner-bait"
+within = "{roaming}/discord/Local Storage/leveldb"
+hosts = ["{local}/Discord/Update.exe"]
+owners = ["discord.exe", "update.exe"]
+signer = "Discord"
+files = [
+    { role = "discord-ldb", audit = true, text = false, path = "{within}/{inner-first:inner-discord}" },
+]
+
+[[decoys]]
+id = "inner-discord-ptb"
+category = "Apps"
+kind = "decoy"
+default = false
+experimental = "discord-inner-bait"
+within = "{roaming}/discordptb/Local Storage/leveldb"
+hosts = ["{local}/DiscordPTB/Update.exe"]
+owners = ["discordptb.exe", "update.exe"]
+signer = "Discord"
+files = [
+    { role = "discord-ldb", audit = true, text = false, path = "{within}/{inner-first:inner-discord-ptb}" },
+]
+
+[[decoys]]
+id = "inner-discord-canary"
+category = "Apps"
+kind = "decoy"
+default = false
+experimental = "discord-inner-bait"
+within = "{roaming}/discordcanary/Local Storage/leveldb"
+hosts = ["{local}/DiscordCanary/Update.exe"]
+owners = ["discordcanary.exe", "update.exe"]
+signer = "Discord"
+files = [
+    { role = "discord-ldb", audit = true, text = false, path = "{within}/{inner-first:inner-discord-canary}" },
+]
+
+[[decoys]]
+id = "filezilla"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{roaming}/FileZilla"
+markers = [
+    "{program-files}/FileZilla FTP Client/filezilla.exe",
+    "{program-files-x86}/FileZilla FTP Client/filezilla.exe",
+]
+owners = ["filezilla.exe"]
+signer = "Tim Kosse"
+files = [
+    { role = "filezilla-sites", audit = true, text = true, path = "{root}/sitemanager.xml" },
+    { role = "filezilla-recent", audit = true, text = true, path = "{root}/recentservers.xml" },
+]
+
+[[decoys]]
+id = "thunderbird"
+category = "Apps"
+kind = "decoy"
+default = false
+root = "{roaming}/Thunderbird"
+markers = [
+    "{program-files}/Mozilla Thunderbird/thunderbird.exe",
+    "{program-files-x86}/Mozilla Thunderbird/thunderbird.exe",
+    "{local}/Mozilla Thunderbird/thunderbird.exe",
+]
+owners = ["thunderbird.exe"]
+signer = "Mozilla"
+files = [
+    { role = "firefox-profiles-ini", audit = false, text = false, path = "{root}/profiles.ini" },
+    { role = "thunderbird-logins", audit = true, text = false, path = "{root}/Profiles/{firefox-default}/logins.json" },
+    { role = "firefox-key4", audit = true, text = false, path = "{root}/Profiles/{firefox-default}/key4.db" },
+    { role = "thunderbird-prefs", audit = true, text = false, path = "{root}/Profiles/{firefox-default}/prefs.js" },
+]
+
+[[decoys]]
+id = "winscp"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{roaming}/WinSCP.ini"
+markers = [
+    "{program-files}/WinSCP/WinSCP.exe",
+    "{program-files-x86}/WinSCP/WinSCP.exe",
+    "{local}/Programs/WinSCP/WinSCP.exe",
+]
+owners = ["winscp.exe"]
+signer = "Martin Prikryl|Martin Přikryl"
+files = [
+    { role = "winscp-ini", audit = true, text = true, path = "{roaming}/WinSCP.ini" },
+]
+
+[[decoys]]
+id = "mremoteng"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{roaming}/mRemoteNG"
+markers = [
+    "{program-files}/mRemoteNG/mRemoteNG.exe",
+    "{program-files-x86}/mRemoteNG/mRemoteNG.exe",
+]
+owners = ["mremoteng.exe"]
+signer = "mRemoteNG"
+files = [
+    { role = "mremoteng", audit = true, text = true, path = "{root}/confCons.xml" },
+]
+
+[[decoys]]
+id = "openvpn"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{home}/OpenVPN"
+markers = [
+    "{program-files}/OpenVPN/bin/openvpn-gui.exe",
+    "{program-files}/OpenVPN/bin/openvpn.exe",
+]
+owners = ["openvpn-gui.exe", "openvpn.exe"]
+signer = "OpenVPN"
+files = [
+    { role = "ovpn", audit = true, text = true, path = "{root}/config/{pick:ovpn:ovpn}" },
+]
+
+[[decoys]]
+id = "bitwarden"
+category = "Apps"
+kind = "decoy"
+default = false
+root = "{roaming}/Bitwarden"
+markers = [
+    "{local}/Programs/Bitwarden/Bitwarden.exe",
+    "{program-files}/Bitwarden/Bitwarden.exe",
+]
+owners = ["bitwarden.exe"]
+signer = "Bitwarden|8bit Solutions"
+files = [
+    { role = "bitwarden-data", audit = true, text = false, path = "{root}/data.json" },
+]
+
+[[decoys]]
+id = "steam"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{local}/Steam"
+markers = [
+    "{program-files-x86}/Steam/steam.exe",
+    "{program-files}/Steam/steam.exe",
+    "{local}/Programs/Steam/steam.exe",
+]
+owners = ["steam.exe", "steamwebhelper.exe", "steamservice.exe"]
+signer = "Valve"
+files = [
+    { role = "steam-loginusers", audit = true, text = true, path = "{local}/Programs/Steam/config/loginusers.vdf" },
+    { role = "steam-config", audit = true, text = true, path = "{local}/Programs/Steam/config/config.vdf" },
+    { role = "steam-sentry", audit = true, text = false, path = "{local}/Programs/Steam/{pick:ssfn:ssfn}" },
+]
+registry = [
+    { key = "HKCU/Software/Valve/Steam", value = "SteamPath", style = "slash-lower", path = "{local}/Programs/Steam" },
+]
+
+[[decoys]]
+id = "roblox"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{local}/Roblox"
+markers = [
+    "{local}/Roblox/Versions/*/RobloxPlayerBeta.exe",
+    "{local}/Roblox/Versions/*/RobloxStudioBeta.exe",
+    "{program-files-x86}/Roblox/Versions/*/RobloxPlayerBeta.exe",
+    "{program-files}/Roblox/Versions/*/RobloxPlayerBeta.exe",
+]
+owners = [
+    "robloxplayerbeta.exe",
+    "robloxplayerlauncher.exe",
+    "robloxplayerinstaller.exe",
+    "robloxstudiobeta.exe",
+]
+signer = "Roblox Corporation"
+files = [
+    { role = "roblox-cookies", audit = true, text = false, path = "{root}/LocalStorage/RobloxCookies.dat" },
+    { role = "roblox-app-storage", audit = true, text = true, path = "{root}/LocalStorage/appStorage.json" },
+]
+
+[[decoys]]
+id = "minecraft"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{roaming}/.minecraft"
+markers = [
+    "{program-files-x86}/Minecraft Launcher/MinecraftLauncher.exe",
+    "{program-files}/Minecraft Launcher/MinecraftLauncher.exe",
+    "{program-files-x86}/Minecraft/MinecraftLauncher.exe",
+]
+owners = ["minecraftlauncher.exe", "minecraft.exe"]
+signer = "Mojang|Microsoft"
+files = [
+    { role = "minecraft-accounts", audit = true, text = true, path = "{root}/launcher_accounts.json" },
+    { role = "minecraft-accounts", audit = true, text = true, path = "{root}/launcher_accounts_microsoft_store.json" },
+]
+
+[[decoys]]
+id = "lunar"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{home}/.lunarclient"
+markers = [
+    "{local}/Programs/lunarclient/Lunar Client.exe",
+    "{program-files}/Lunar Client/Lunar Client.exe",
+]
+owners = ["lunar client.exe"]
+signer = "Moonsworth"
+files = [
+    { role = "lunar-accounts", audit = true, text = true, path = "{root}/settings/game/accounts.json" },
+]
+
+[[decoys]]
+id = "obs"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{roaming}/obs-studio"
+markers = [
+    "{program-files}/obs-studio/bin/64bit/obs64.exe",
+    "{program-files-x86}/obs-studio/bin/64bit/obs64.exe",
+]
+owners = ["obs64.exe"]
+signer = "OBS Project|Hugh Bailey"
+files = [
+    { role = "obs-service", audit = true, text = true, path = "{root}/basic/profiles/Untitled/service.json" },
+]
+
+[[decoys]]
+id = "riot"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{local}/Riot Games"
+owners = ["riotclientservices.exe", "riot client.exe", "riotclientux.exe"]
+signer = "Riot Games"
+files = [
+    { role = "riot-settings", audit = true, text = true, path = "{root}/Riot Client/Data/RiotGamesPrivateSettings.yaml" },
+]
+
+[[decoys]]
+id = "epic"
+category = "Apps"
+kind = "decoy"
+default = true
+root = "{local}/EpicGamesLauncher"
+markers = [
+    "{program-files-x86}/Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe",
+    "{program-files}/Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe",
+    "{program-files-x86}/Epic Games/Launcher/Portal/Binaries/Win32/EpicGamesLauncher.exe",
+]
+owners = ["epicgameslauncher.exe", "epicwebhelper.exe"]
+signer = "Epic Games"
+files = [
+    { role = "epic-settings", audit = true, text = true, path = "{root}/Saved/Config/Windows/GameUserSettings.ini" },
+]
+
+# ---- Cloud & dev credentials ----
+
+[[decoys]]
+id = "aws"
+category = "Credentials"
+kind = "canary"
+default = true
+shared_sdk = true
+root = "{home}/.aws"
+markers = ["{program-files}/Amazon/AWSCLIV2/aws.exe"]
+owners = ["aws.exe"]
+signer = "Amazon"
+files = [
+    { role = "aws-credentials", audit = true, text = true, path = "{root}/credentials" },
+    { role = "aws-config", audit = false, text = true, path = "{root}/config" },
+]
+
+[[decoys]]
+id = "git-credentials"
+category = "Credentials"
+kind = "decoy"
+default = true
+root = "{home}/.git-credentials"
+files = [
+    { role = "git-credentials", audit = true, text = true, path = "{home}/.git-credentials" },
+]
+
+[[decoys]]
+id = "ssh-backup"
+category = "Credentials"
+kind = "file"
+default = false
+files = [
+    { role = "ssh-key", audit = true, text = false, path = "{home}/.ssh/{pick:ssh:ssh}" },
+]
+
+# ---- Desktop wallet app install layouts ----
+
+[[wallet_apps]]
+id = "exodus"
+name = "Exodus"
+site = "exodus.com"
+installs = ["{local}/exodus"]
+version_glob = "app-*"
+program = "Exodus.exe"
+code_patterns = ["*.asar", "*.exe", "*.dll", "*.node", "*.js"]
+
+[[wallet_apps]]
+id = "atomic"
+name = "Atomic Wallet"
+site = "atomicwallet.io"
+installs = ["{local}/Programs/atomic"]
+program = "Atomic Wallet.exe"
+code_patterns = ["*.asar", "*.exe", "*.dll", "*.node", "*.js"]

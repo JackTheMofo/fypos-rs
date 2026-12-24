@@ -1,0 +1,361 @@
+# Default Windows/system process whitelist names and trusted path rules.
+# Extracted as pure declarative data from reference classification definitions.
+
+[kernel_processes]
+# Processes without an executable on disk (PID 0 / PID 4 / PPID 4 minimal processes).
+names = [
+    "[System Process]",
+    "system",
+    "registry",
+    "memory compression",
+    "memcompression",
+    "secure system",
+]
+
+[protected_processes]
+# Windows processes that must never be suspended or killed when located in their expected system directory.
+system32 = [
+    "csrss.exe",
+    "lsass.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "services.exe",
+    "smss.exe",
+    "svchost.exe",
+    "dwm.exe",
+    "fontdrvhost.exe",
+    "lsaiso.exe",
+    "sihost.exe",
+    "ctfmon.exe",
+    "audiodg.exe",
+]
+windows_dir = [
+    "explorer.exe",
+]
+defender_dirs = [
+    "msmpeng.exe",
+]
+defender_roots = [
+    "%ProgramData%\\Microsoft\\Windows Defender",
+    "%ProgramFiles%\\Windows Defender",
+]
+
+[builtin_ignore]
+# Built-in full-path ignore patterns (admin-only paths; matched with Microsoft signature when known).
+signer_substring = "Microsoft"
+paths = [
+    "%ProgramData%\\Microsoft\\Windows Defender\\Platform\\*\\MsMpEng.exe",
+    "%ProgramData%\\Microsoft\\Windows Defender\\Platform\\*\\MpDefenderCoreService.exe",
+    "%ProgramData%\\Microsoft\\Windows Defender\\Platform\\*\\NisSrv.exe",
+    "%ProgramFiles%\\Windows Defender\\MsMpEng.exe",
+    "%SystemRoot%\\System32\\SearchProtocolHost.exe",
+    "%SystemRoot%\\System32\\SearchIndexer.exe",
+    "%SystemRoot%\\System32\\SearchFilterHost.exe",
+]
+
+[system_roles]
+file_managers = ["%SystemRoot%\\explorer.exe"]
+preview_readers = ["prevhost.exe"]
+shell_openers = ["openwith.exe"]
+shell_helpers = [
+    "prevhost.exe",
+    "dllhost.exe",
+    "openwith.exe",
+    "filehistory.exe",
+    "fhmanagew.exe",
+    "sdclt.exe",
+]
+service_hosts = [
+    "svchost.exe",
+    "services.exe",
+    "taskhostw.exe",
+    "taskeng.exe",
+    "wmiprvse.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "smss.exe",
+    "lsass.exe",
+    "runtimebroker.exe",
+]
+terminal_hosts = [
+    "windowsterminal.exe",
+    "openconsole.exe",
+    "conhost.exe",
+    "explorer.exe",
+    "taskmgr.exe",
+]
+git_terminals = ["mintty.exe"]
+consoles = ["conhost.exe", "openconsole.exe"]
+shells = ["cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe"]
+go_betweens = ["cmd.exe", "conhost.exe", "powershell.exe", "pwsh.exe"]
+# Additional Windows system process names commonly impersonated outside System32/SysWOW64/WinDir/Defender.
+posed_system_names = [
+    "spoolsv.exe",
+    "taskhostw.exe",
+    "runtimebroker.exe",
+    "wmiprvse.exe",
+    "sppsvc.exe",
+    "conhost.exe",
+    "dllhost.exe",
+    "searchindexer.exe",
+    "searchprotocolhost.exe",
+    "taskmgr.exe",
+    "smartscreen.exe",
+    "wuauclt.exe",
+    "lsm.exe",
+    "taskeng.exe",
+    "securityhealthservice.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "userinit.exe",
+]
+
+[locations]
+# Windows subfolders where standard users can write despite residing under %SystemRoot%.
+user_writable_windows_dirs = [
+    "Temp",
+    "Tasks",
+    "Tracing",
+    "Registration\\CRMLog",
+    "System32\\FxsTmp",
+    "System32\\com\\dmp",
+    "System32\\Microsoft\\Crypto\\RSA\\MachineKeys",
+    "System32\\spool\\PRINTERS",
+    "System32\\spool\\SERVERS",
+    "System32\\spool\\drivers\\color",
+    "System32\\Tasks",
+    "System32\\Tasks_Migrated",
+    "SysWOW64\\FxsTmp",
+    "SysWOW64\\com\\dmp",
+    "SysWOW64\\Tasks",
+]
+system_module_roots = [
+    "%SystemRoot%\\System32",
+    "%SystemRoot%\\SysWOW64",
+    "%SystemRoot%\\WinSxS",
+    "%SystemRoot%\\Microsoft.NET",
+    "%SystemRoot%\\assembly",
+]
+shim_dirs = [
+    "\\scoop\\shims\\",
+    "\\chocolatey\\bin\\",
+    "\\volta\\bin\\",
+    "\\mise\\shims\\",
+    "\\git\\usr\\bin\\",
+    "\\git\\bin\\",
+    "\\msys64\\usr\\bin\\",
+    "\\cygwin64\\bin\\",
+    "\\cygwin\\bin\\",
+]
+git_dirs = [
+    "\\git\\usr\\bin\\",
+    "\\git\\bin\\",
+    "\\git\\mingw64\\bin\\",
+    "\\git\\cmd\\",
+]
+drop_zones = [
+    "\\desktop\\",
+    "\\downloads\\",
+    "\\appdata\\local\\temp\\",
+    "\\windows\\temp\\",
+]
+
+# ---- Known signed applications (editors, browsers, chat, sync) ----
+
+[[known_readers]]
+kind = "editor"
+name = "Notepad"
+exes = ["notepad.exe"]
+signer = "Microsoft"
+
+[[known_readers]]
+kind = "editor"
+name = "WordPad"
+exes = ["wordpad.exe"]
+signer = "Microsoft"
+
+[[known_readers]]
+kind = "editor"
+name = "Word"
+exes = ["winword.exe"]
+signer = "Microsoft"
+
+[[known_readers]]
+kind = "editor"
+name = "VS Code"
+exes = ["code.exe", "code - insiders.exe"]
+signer = "Microsoft"
+user_dirs = ["\\appdata\\local\\programs\\microsoft vs code"]
+
+[[known_readers]]
+kind = "editor"
+name = "Notepad++"
+exes = ["notepad++.exe"]
+signer = "Notepad++"
+
+[[known_readers]]
+kind = "editor"
+name = "Sublime Text"
+exes = ["sublime_text.exe"]
+signer = "Sublime HQ"
+
+[[known_readers]]
+kind = "browser"
+name = "Chrome"
+exes = ["chrome.exe"]
+signer = "Google"
+user_dirs = ["\\appdata\\local\\google\\chrome\\application"]
+
+[[known_readers]]
+kind = "browser"
+name = "Edge"
+exes = ["msedge.exe"]
+signer = "Microsoft"
+
+[[known_readers]]
+kind = "browser"
+name = "Brave"
+exes = ["brave.exe"]
+signer = "Brave Software"
+user_dirs = ["\\appdata\\local\\bravesoftware\\brave-browser\\application"]
+
+[[known_readers]]
+kind = "browser"
+name = "Firefox"
+exes = ["firefox.exe"]
+signer = "Mozilla"
+user_dirs = ["\\appdata\\local\\mozilla firefox"]
+
+[[known_readers]]
+kind = "browser"
+name = "Opera"
+exes = ["opera.exe"]
+signer = "Opera Norway"
+user_dirs = ["\\appdata\\local\\programs\\opera"]
+
+[[known_readers]]
+kind = "browser"
+name = "Vivaldi"
+exes = ["vivaldi.exe"]
+signer = "Vivaldi Technologies"
+user_dirs = ["\\appdata\\local\\vivaldi\\application"]
+
+[[known_readers]]
+kind = "chat"
+name = "Discord"
+exes = ["discord.exe", "discordptb.exe", "discordcanary.exe"]
+signer = "Discord"
+user_dirs = [
+    "\\appdata\\local\\discord",
+    "\\appdata\\local\\discordptb",
+    "\\appdata\\local\\discordcanary",
+]
+
+[[known_readers]]
+kind = "chat"
+name = "Telegram"
+exes = ["telegram.exe"]
+signer = "Telegram"
+user_dirs = ["\\appdata\\roaming\\telegram desktop"]
+
+[[known_readers]]
+kind = "chat"
+name = "Slack"
+exes = ["slack.exe"]
+signer = "Slack Technologies"
+user_dirs = ["\\appdata\\local\\slack"]
+
+[[known_readers]]
+kind = "chat"
+name = "Signal"
+exes = ["signal.exe"]
+signer = "Signal Messenger"
+user_dirs = ["\\appdata\\local\\programs\\signal-desktop"]
+
+[[known_readers]]
+kind = "sync"
+name = "OneDrive"
+exes = ["onedrive.exe"]
+signer = "Microsoft"
+user_dirs = ["\\appdata\\local\\microsoft\\onedrive"]
+
+[[known_readers]]
+kind = "sync"
+name = "Dropbox"
+exes = ["dropbox.exe"]
+signer = "Dropbox"
+user_dirs = ["\\appdata\\roaming\\dropbox\\bin"]
+
+[[known_readers]]
+kind = "sync"
+name = "Google Drive"
+exes = ["googledrivefs.exe"]
+signer = "Google"
+
+# ---- Exact publisher signer names for backup and security vendors ----
+
+[backup_vendors]
+"acronis international gmbh" = "Acronis"
+"paramount software uk ltd" = "Macrium Reflect"
+"veeam software group gmbh" = "Veeam"
+"backblaze, inc." = "Backblaze"
+"backblaze inc" = "Backblaze"
+
+[security_vendors]
+"eset, spol. s r.o." = "ESET"
+"eset spol. s r.o." = "ESET"
+"ao kaspersky lab" = "Kaspersky"
+"kaspersky lab jsc" = "Kaspersky"
+"kaspersky lab" = "Kaspersky"
+"bitdefender srl" = "Bitdefender"
+"bitdefender s.r.l." = "Bitdefender"
+"avast software s.r.o." = "Avast"
+"avg technologies usa, llc" = "AVG"
+"avg technologies cz, s.r.o." = "AVG"
+"gen digital inc." = "Gen Digital (Norton, Avast, AVG)"
+"nortonlifelock inc." = "Norton"
+"nortonlifelock inc" = "Norton"
+"symantec corporation" = "Symantec"
+"mcafee, llc" = "McAfee"
+"mcafee, inc." = "McAfee"
+"sophos ltd" = "Sophos"
+"sophos limited" = "Sophos"
+"trend micro, inc." = "Trend Micro"
+"trend micro inc." = "Trend Micro"
+"malwarebytes inc" = "Malwarebytes"
+"malwarebytes inc." = "Malwarebytes"
+"malwarebytes corporation" = "Malwarebytes"
+"f-secure corporation" = "F-Secure"
+"withsecure oyj" = "WithSecure"
+"panda security s.l." = "Panda Security"
+"panda security s.l.u." = "Panda Security"
+"g data cyberdefense ag" = "G DATA"
+"g data software ag" = "G DATA"
+"emsisoft ltd" = "Emsisoft"
+"emsisoft gmbh" = "Emsisoft"
+"crowdstrike, inc." = "CrowdStrike"
+"sentinelone inc." = "SentinelOne"
+"sentinel labs, inc." = "SentinelOne"
+"webroot inc." = "Webroot"
+"webroot inc" = "Webroot"
+"avira operations gmbh & co. kg" = "Avira"
+"check point software technologies ltd." = "Check Point"
+"palo alto networks" = "Palo Alto Networks"
+"palo alto networks, inc." = "Palo Alto Networks"
+"fortinet technologies (canada) ulc" = "Fortinet"
+"fortinet inc." = "Fortinet"
+"comodo security solutions, inc." = "Comodo"
+"xcitium, inc." = "Xcitium"
+"quick heal technologies limited" = "Quick Heal"
+"k7 computing pvt ltd" = "K7"
+"bullguard ltd" = "BullGuard"
+"vipre security group" = "VIPRE"
+"trellix, inc." = "Trellix"
+"musarubra us llc" = "Trellix"
+"cylance, inc." = "Cylance"
+"carbon black, inc." = "Carbon Black"
+"beijing huorong network technology co., ltd." = "Huorong"
+"beijing qihu technology co., ltd." = "360"
+"heimdal security a/s" = "Heimdal"
+"acronis international gmbh" = "Acronis"

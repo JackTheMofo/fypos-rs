@@ -1,0 +1,68 @@
+//! Runtime configuration and standard FYPOS filesystem paths.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+
+pub const DATA_DIR: &str = r"C:\ProgramData\FYPOS";
+pub const CONFIG_PATH: &str = r"C:\ProgramData\FYPOS\config.toml";
+pub const EVENTS_LOG_PATH: &str = r"C:\ProgramData\FYPOS\events.jsonl";
+pub const QUARANTINE_DIR: &str = r"C:\ProgramData\FYPOS\quarantine";
+
+pub const DEFAULT_DECOYS_SPEC_PATH: &str = "specs/decoys.toml";
+pub const DEFAULT_WHITELIST_SPEC_PATH: &str = "specs/whitelist.toml";
+
+/// Top-level FYPOS configuration persisted to `C:\ProgramData\FYPOS\config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Whether active ETW monitoring is enabled.
+    pub monitoring_enabled: bool,
+    /// Whether suspicious non-whitelisted processes should be frozen via `NtSuspendProcess`.
+    pub freeze_on_hit: bool,
+    /// Whether desktop notifications are shown on detection events.
+    pub notifications_enabled: bool,
+    /// Whether automatic updates are checked.
+    pub auto_update_enabled: bool,
+    /// Enabled decoy IDs from `specs/decoys.toml`. Empty means use spec defaults.
+    pub enabled_decoys: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            monitoring_enabled: true,
+            freeze_on_hit: true,
+            notifications_enabled: true,
+            auto_update_enabled: false,
+            enabled_decoys: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Load configuration from disk, returning defaults if the file does not exist yet.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)
+            .with_context(|| format!("failed to read config from {}", path.display()))?;
+        toml::from_str(&raw)
+            .with_context(|| format!("failed to parse config at {}", path.display()))
+    }
+
+    /// Persist configuration to disk, creating parent directories if needed.
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create config dir {}", parent.display()))?;
+        }
+        let raw = toml::to_string_pretty(self).context("failed to serialize config to TOML")?;
+        fs::write(path, raw)
+            .with_context(|| format!("failed to write config to {}", path.display()))
+    }
+}
