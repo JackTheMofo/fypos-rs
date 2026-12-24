@@ -25,7 +25,11 @@ thiserror = "2.0"
 toml = "0.5"
 tracing = "0.1"
 windows = { version = "0.58", features = [
+    "Data_Xml_Dom",
+    "UI_Notifications",
     "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Registry",

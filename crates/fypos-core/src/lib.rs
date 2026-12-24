@@ -1,8 +1,9 @@
-//! Shared core library for FYPOS (config, decoy specs, event logging, startup).
+//! Shared core library for FYPOS (config, decoy specs, event logging, signatures, startup).
 
 pub mod config;
 pub mod decoys;
 pub mod log_store;
+pub mod signature;
 pub mod startup;
 
 pub use config::{
@@ -15,4 +16,9 @@ pub use decoys::{
     RemoveOutcome, RemoveReport, VerifyOutcome, VerifyReport, WhitelistSpec,
 };
 pub use log_store::{now_utc_iso8601, sha256_file, sha256_hex, EventAction, EventRecord, LogStore};
-pub use startup::StartupMode;
+pub use signature::{verify_authenticode, SignatureInfo};
+pub use startup::{
+    assess_suspicious_entry, diff_baselines, extract_executable_path, scan_system_startup,
+    StartupBaseline, StartupDiff, StartupEntry, StartupMode, StartupSource, SuspiciousEntry,
+    STARTUP_BASELINE_PATH, STARTUP_DIFF_PATH,
+};

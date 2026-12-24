@@ -59,19 +59,17 @@ fn load_runtime() -> (Config, Arc<etw::DecoyPathIndex>, Arc<responder::Responder
     let path_ctx = PathContext::from_system();
 
     let index = Arc::new(etw::DecoyPathIndex::from_manifest(&manifest));
-    let responder = Arc::new(responder::Responder::new(
-        whitelist,
-        path_ctx,
-        log_store,
-        config.freeze_on_hit,
-    ));
+    let notifier = notify::Notifier::new(config.notifications_enabled);
+    let responder = Arc::new(
+        responder::Responder::new(whitelist, path_ctx, log_store, config.freeze_on_hit)
+            .with_notifier(notifier),
+    );
 
     (config, index, responder)
 }
 
 fn run_console() -> Result<()> {
     let (config, index, responder) = load_runtime();
-    let _notifier = notify::Notifier::new(config.notifications_enabled);
     let _updater = updater::Updater::new(config.auto_update_enabled);
 
     eprintln!(
@@ -150,7 +148,6 @@ fn run_service() -> Result<()> {
     status_handle.set_service_status(status(ServiceState::StartPending, ServiceControlAccept::empty()))?;
 
     let (config, index, responder) = load_runtime();
-    let _notifier = notify::Notifier::new(config.notifications_enabled);
     let _updater = updater::Updater::new(config.auto_update_enabled);
 
     let monitor = if config.monitoring_enabled {

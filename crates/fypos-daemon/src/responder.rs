@@ -10,13 +10,15 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use fypos_core::{
-    now_utc_iso8601, sha256_file, EventAction, EventRecord, LogStore, PathContext, WhitelistSpec,
-    QUARANTINE_DIR,
+    now_utc_iso8601, sha256_file, verify_authenticode, EventAction, EventRecord, LogStore,
+    PathContext, WhitelistSpec, QUARANTINE_DIR,
 };
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::notify::Notifier;
 
 #[cfg(windows)]
 use std::ffi::c_void;
@@ -123,6 +125,11 @@ pub fn resolve_process_info(pid: u32) -> ProcessInfo {
             if let Some(base) = Path::new(&exe_path).file_name() {
                 info.process_name = base.to_string_lossy().to_string();
             }
+        }
+        // Only expose signer when WinVerifyTrust confirms the signature is valid.
+        let sig = verify_authenticode(Path::new(&exe_path));
+        if sig.is_valid {
+            info.signer = sig.signer;
         }
         info.exe_path = Some(exe_path);
     }
@@ -639,6 +646,7 @@ pub struct Responder {
     whitelist: WhitelistSpec,
     path_ctx: PathContext,
     log_store: LogStore,
+    notifier: Notifier,
     freeze_on_hit: bool,
     apply_firewall: bool,
 }
@@ -654,9 +662,16 @@ impl Responder {
             whitelist,
             path_ctx,
             log_store,
+            notifier: Notifier::new(false),
             freeze_on_hit,
             apply_firewall: true,
         }
+    }
+
+    /// Attach a Windows Toast notifier for frozen/action/startup alerts.
+    pub fn with_notifier(mut self, notifier: Notifier) -> Self {
+        self.notifier = notifier;
+        self
     }
 
     /// Control whether `netsh advfirewall` rules are added (disabled during `--test-fire`).
@@ -771,6 +786,10 @@ impl Responder {
                     process_name: info.process_name.clone(),
                 };
                 self.log_store.append(&record)?;
+
+                // 4. Fire native Windows Toast notification (best-effort).
+                self.notifier
+                    .notify_process_frozen(&info.process_name, decoy_touched);
 
                 Ok(HitOutcome::Frozen { firewall_blocked })
             }
