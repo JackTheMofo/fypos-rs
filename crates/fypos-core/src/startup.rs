@@ -19,6 +19,166 @@ use crate::signature::verify_authenticode;
 
 pub const STARTUP_BASELINE_PATH: &str = r"C:\ProgramData\FYPOS\startup_baseline.json";
 pub const STARTUP_DIFF_PATH: &str = r"C:\ProgramData\FYPOS\startup_diff.json";
+pub const STARTUP_BACKUP_DIR: &str = r"C:\ProgramData\FYPOS\startup_backups";
+
+/// Restorable backup saved before disabling or removing a startup entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupBackup {
+    pub id: String,
+    pub backed_up_at: String,
+    pub entry: StartupEntry,
+    /// Copied file path inside `startup_backups\` for Startup Folder entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_file: Option<String>,
+}
+
+/// Save a restorable backup for `entry` under `backup_dir`.
+///
+/// For Startup Folder items, the file itself is copied into `backup_dir` before removal.
+pub fn save_startup_backup(entry: &StartupEntry, backup_dir: &Path) -> Result<StartupBackup> {
+    fs::create_dir_all(backup_dir)
+        .with_context(|| format!("failed to create backup dir {}", backup_dir.display()))?;
+
+    let safe_name: String = entry
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ts_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let id = format!("{ts_unix}_{safe_name}");
+
+    let backup_file = match entry.source {
+        StartupSource::StartupFolderUser | StartupSource::StartupFolderProgramData => {
+            let src = Path::new(&entry.command);
+            if src.exists() && src.is_file() {
+                let dst = backup_dir.join(format!("{id}.bak"));
+                fs::copy(src, &dst).with_context(|| {
+                    format!(
+                        "failed to back up startup file {} to {}",
+                        src.display(),
+                        dst.display()
+                    )
+                })?;
+                Some(dst.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+
+    let backup = StartupBackup {
+        id: id.clone(),
+        backed_up_at: now_utc_iso8601(),
+        entry: entry.clone(),
+        backup_file,
+    };
+    let meta_path = backup_dir.join(format!("{id}.json"));
+    write_json_pretty(&meta_path, &backup, "startup backup")?;
+    Ok(backup)
+}
+
+/// Load all saved startup backups from `backup_dir` (newest first).
+pub fn list_startup_backups(backup_dir: &Path) -> Vec<StartupBackup> {
+    let Ok(read_dir) = fs::read_dir(backup_dir) else {
+        return Vec::new();
+    };
+    let mut backups = Vec::new();
+    for item in read_dir.flatten() {
+        let path = item.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(b) = serde_json::from_str::<StartupBackup>(&raw) {
+                backups.push(b);
+            }
+        }
+    }
+    backups.sort_by(|a, b| b.backed_up_at.cmp(&a.backed_up_at));
+    backups
+}
+
+/// Restore a backed-up startup entry (Registry Run/RunOnce, Startup folder file, or Task).
+pub fn restore_startup_backup(backup: &StartupBackup, backup_dir: &Path) -> Result<()> {
+    let entry = &backup.entry;
+    match entry.source {
+        StartupSource::RegistryHkcuRun => restore_reg_value(
+            r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            &entry.name,
+            &entry.command,
+        )?,
+        StartupSource::RegistryHkcuRunOnce => restore_reg_value(
+            r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+            &entry.name,
+            &entry.command,
+        )?,
+        StartupSource::RegistryHklmRun => restore_reg_value(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            &entry.name,
+            &entry.command,
+        )?,
+        StartupSource::RegistryHklmRunOnce => restore_reg_value(
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce",
+            &entry.name,
+            &entry.command,
+        )?,
+        StartupSource::StartupFolderUser | StartupSource::StartupFolderProgramData => {
+            let Some(bak_path_str) = &backup.backup_file else {
+                anyhow::bail!("no backup file recorded for '{}'", entry.name);
+            };
+            let bak_path = Path::new(bak_path_str);
+            let dst = Path::new(&entry.command);
+            if dst.exists() {
+                anyhow::bail!("destination already exists: {}", dst.display());
+            }
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(bak_path, dst).with_context(|| {
+                format!(
+                    "failed to restore {} to {}",
+                    bak_path.display(),
+                    dst.display()
+                )
+            })?;
+            let _ = fs::remove_file(bak_path);
+        }
+        StartupSource::ScheduledTask => {
+            let status = std::process::Command::new("schtasks")
+                .args(["/Change", "/TN", &entry.name, "/ENABLE"])
+                .status()
+                .context("failed to run schtasks /ENABLE")?;
+            if !status.success() {
+                anyhow::bail!("schtasks /ENABLE exited with {status} (elevation may be required)");
+            }
+        }
+    }
+
+    let meta_path = backup_dir.join(format!("{}.json", backup.id));
+    let _ = fs::remove_file(meta_path);
+    Ok(())
+}
+
+fn restore_reg_value(key: &str, name: &str, command: &str) -> Result<()> {
+    let status = std::process::Command::new("reg")
+        .args(["add", key, "/v", name, "/t", "REG_SZ", "/d", command, "/f"])
+        .status()
+        .context("failed to run reg.exe add")?;
+    if !status.success() {
+        anyhow::bail!("reg.exe add exited with {status} (elevation may be required)");
+    }
+    Ok(())
+}
 
 /// How `fypos-daemon` is configured to launch automatically on Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -162,8 +322,9 @@ impl StartupDiff {
 fn write_json_pretty<T: Serialize>(path: &Path, value: &T, label: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create dir for {label}: {}", parent.display()))?;
+            fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create dir for {label}: {}", parent.display())
+            })?;
         }
     }
     let raw = serde_json::to_string_pretty(value)
@@ -258,7 +419,10 @@ pub fn assess_suspicious_entry(entry: &StartupEntry, ctx: &PathContext) -> Vec<S
         ("%APPDATA%", "APPDATA"),
     ] {
         if let Some(val) = ctx.get_var(var) {
-            bad_roots.push((label, ensure_trailing_slash(&val.replace('/', "\\").to_ascii_lowercase())));
+            bad_roots.push((
+                label,
+                ensure_trailing_slash(&val.replace('/', "\\").to_ascii_lowercase()),
+            ));
         }
     }
     if let Some(local) = ctx.get_var("LOCALAPPDATA") {
@@ -344,7 +508,9 @@ pub fn extract_executable_path(command: &str) -> Option<String> {
 
     // Match common executable/script extensions even when unquoted paths contain spaces.
     let lower = trimmed.to_ascii_lowercase();
-    for ext in [".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr"] {
+    for ext in [
+        ".exe", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr",
+    ] {
         if let Some(pos) = lower.find(ext) {
             let end = pos + ext.len();
             let boundary_ok = end == trimmed.len()
@@ -376,8 +542,14 @@ pub fn scan_system_startup(ctx: &PathContext) -> StartupBaseline {
 
     // User & ProgramData Startup folders.
     if let Some(appdata) = ctx.get_var("APPDATA") {
-        let user_dir = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
-        scan_startup_folder(&user_dir, StartupSource::StartupFolderUser, ctx, &mut entries);
+        let user_dir =
+            PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+        scan_startup_folder(
+            &user_dir,
+            StartupSource::StartupFolderUser,
+            ctx,
+            &mut entries,
+        );
     }
     if let Some(program_data) = ctx.get_var("ProgramData") {
         let common_dir =
@@ -491,7 +663,12 @@ fn scan_scheduled_tasks_dir(
             .unwrap_or(&path)
             .to_string_lossy()
             .to_string();
-        out.push(build_entry(StartupSource::ScheduledTask, rel_name, full_cmd, ctx));
+        out.push(build_entry(
+            StartupSource::ScheduledTask,
+            rel_name,
+            full_cmd,
+            ctx,
+        ));
     }
 }
 
@@ -590,8 +767,10 @@ fn scan_registry_run_keys(ctx: &PathContext, out: &mut Vec<StartupEntry>) {
 
             let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
             let u16_data: Vec<u16> = data_buf[..data_len as usize]
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
                 .collect();
             let end = u16_data
                 .iter()

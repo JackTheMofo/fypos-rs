@@ -17,6 +17,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
 
 use crate::notify::Notifier;
 
@@ -363,7 +365,10 @@ pub fn evaluate_process_safety(
         .map(|r| ensure_trailing_slash(&normalize_cmp_path(&ctx.expand_env(r))))
         .collect();
 
-    if defender_roots.iter().any(|root| norm_path.starts_with(root)) {
+    if defender_roots
+        .iter()
+        .any(|root| norm_path.starts_with(root))
+    {
         return SafetyDecision::Allow {
             reason: format!("process inside protected Defender root '{raw_path}'"),
         };
@@ -397,12 +402,18 @@ pub fn evaluate_process_safety(
         .map(|p| ensure_trailing_slash(&normalize_cmp_path(p)));
 
     for reader in &whitelist.known_readers {
-        if !reader.exes.iter().any(|e| e.eq_ignore_ascii_case(&base_name)) {
+        if !reader
+            .exes
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(&base_name))
+        {
             continue;
         }
         let in_system = norm_path.starts_with(&sysroot_cmp);
         let in_pf = pf_cmp.as_deref().is_some_and(|p| norm_path.starts_with(p));
-        let in_pf86 = pf86_cmp.as_deref().is_some_and(|p| norm_path.starts_with(p));
+        let in_pf86 = pf86_cmp
+            .as_deref()
+            .is_some_and(|p| norm_path.starts_with(p));
         let in_user_dir = reader.user_dirs.iter().any(|d| {
             let needle = normalize_cmp_path(d);
             norm_path.contains(&needle)
@@ -522,6 +533,81 @@ pub fn resume_process(pid: u32) -> Result<()> {
     bail!("NtResumeProcess is only supported on Windows (pid={pid})")
 }
 
+/// Check whether the currently resolved executable path matches the expected recorded path.
+pub fn pid_matches_expected_path(actual_path: Option<&str>, expected_path: &str) -> bool {
+    let Some(actual) = actual_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let expected = expected_path.trim();
+    if expected.is_empty() {
+        return false;
+    }
+    normalize_cmp_path(actual) == normalize_cmp_path(expected)
+}
+
+/// Remove any outbound Windows Firewall block rule previously added by FYPOS for `exe_path`.
+pub fn unblock_executable_outbound(exe_path: &str) -> Result<()> {
+    let exe_name = Path::new(exe_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "unknown.exe".to_string());
+    let rule_name = format!("FYPOS Block {exe_name}");
+
+    let status = Command::new("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            &format!("name={rule_name}"),
+            &format!("program={exe_path}"),
+        ])
+        .status()
+        .with_context(|| format!("failed to invoke netsh delete rule for {exe_path}"))?;
+
+    if !status.success() {
+        bail!("netsh delete rule exited with status {status} for {exe_path}");
+    }
+    Ok(())
+}
+
+/// Verify that `pid` still belongs to `expected_path`, resume it, and remove its firewall rule.
+pub fn resume_process_verified(pid: u32, expected_path: &str) -> Result<bool> {
+    let info = resolve_process_info(pid);
+    if !pid_matches_expected_path(info.exe_path.as_deref(), expected_path) {
+        bail!(
+            "PID {pid} no longer matches '{expected_path}' (resolved: {:?}); refusing to resume",
+            info.exe_path
+        );
+    }
+    resume_process(pid)?;
+    let firewall_removed = unblock_executable_outbound(expected_path).is_ok();
+    Ok(firewall_removed)
+}
+
+/// Verify that `pid` still belongs to `expected_path` before terminating and quarantining.
+pub fn terminate_and_quarantine_verified(
+    pid: u32,
+    expected_path: &Path,
+    quarantine_dir: &Path,
+    decoy_touched: &str,
+    log_store: &LogStore,
+) -> Result<PathBuf> {
+    let info = resolve_process_info(pid);
+    let expected_str = expected_path.to_string_lossy();
+    if !pid_matches_expected_path(info.exe_path.as_deref(), &expected_str) {
+        bail!(
+            "PID {pid} no longer matches '{}' (resolved: {:?}); refusing to terminate",
+            expected_path.display(),
+            info.exe_path
+        );
+    }
+    let dest =
+        terminate_and_quarantine(pid, expected_path, quarantine_dir, decoy_touched, log_store)?;
+    let _ = unblock_executable_outbound(&expected_str);
+    Ok(dest)
+}
+
 /// Add an outbound Windows Firewall block rule for the given executable path via `netsh`.
 pub fn block_executable_outbound(exe_path: &str) -> Result<()> {
     let exe_name = Path::new(exe_path)
@@ -566,8 +652,12 @@ pub fn terminate_and_quarantine(
 
     terminate_process_raw(pid)?;
 
-    fs::create_dir_all(quarantine_dir)
-        .with_context(|| format!("failed to create quarantine dir {}", quarantine_dir.display()))?;
+    fs::create_dir_all(quarantine_dir).with_context(|| {
+        format!(
+            "failed to create quarantine dir {}",
+            quarantine_dir.display()
+        )
+    })?;
 
     let hash = sha256_file(exe_path).ok();
     let prefix = hash
@@ -641,37 +731,115 @@ pub enum HitOutcome {
     Frozen { firewall_blocked: bool },
 }
 
+/// Shared hot-reloadable daemon policy state.
+///
+/// If `whitelist_error` is `Some(...)`, the responder MUST fail safe and NEVER
+/// suspend or terminate any process.
+#[derive(Debug, Clone)]
+pub struct RuntimeState {
+    pub monitoring_enabled: bool,
+    pub freeze_on_hit: bool,
+    pub notifications_enabled: bool,
+    pub trusted_paths: Vec<String>,
+    pub whitelist: Option<WhitelistSpec>,
+    pub whitelist_error: Option<String>,
+    pub whitelist_path: Option<PathBuf>,
+}
+
+impl RuntimeState {
+    pub fn from_loaded(
+        monitoring_enabled: bool,
+        freeze_on_hit: bool,
+        notifications_enabled: bool,
+        whitelist_result: Result<(PathBuf, WhitelistSpec)>,
+    ) -> Self {
+        match whitelist_result {
+            Ok((path, wl)) => Self {
+                monitoring_enabled,
+                freeze_on_hit,
+                notifications_enabled,
+                trusted_paths: Vec::new(),
+                whitelist: Some(wl),
+                whitelist_error: None,
+                whitelist_path: Some(path),
+            },
+            Err(err) => Self {
+                monitoring_enabled,
+                freeze_on_hit,
+                notifications_enabled,
+                trusted_paths: Vec::new(),
+                whitelist: None,
+                whitelist_error: Some(err.to_string()),
+                whitelist_path: None,
+            },
+        }
+    }
+}
+
+/// File stamp (`exists`, `len`, `modified`) used to detect config/manifest/spec edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileStamp {
+    pub exists: bool,
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    pub fn of(path: &Path) -> Self {
+        match fs::metadata(path) {
+            Ok(meta) => Self {
+                exists: true,
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            },
+            Err(_) => Self {
+                exists: false,
+                len: 0,
+                modified: None,
+            },
+        }
+    }
+}
+
 /// Evaluates suspicious decoy hits and guards process freeze/firewall/quarantine actions.
 pub struct Responder {
-    whitelist: WhitelistSpec,
+    state: Arc<RwLock<RuntimeState>>,
     path_ctx: PathContext,
     log_store: LogStore,
-    notifier: Notifier,
-    freeze_on_hit: bool,
     apply_firewall: bool,
 }
 
 impl Responder {
+    pub fn new_shared(
+        state: Arc<RwLock<RuntimeState>>,
+        path_ctx: PathContext,
+        log_store: LogStore,
+    ) -> Self {
+        Self {
+            state,
+            path_ctx,
+            log_store,
+            apply_firewall: true,
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn new(
         whitelist: WhitelistSpec,
         path_ctx: PathContext,
         log_store: LogStore,
         freeze_on_hit: bool,
     ) -> Self {
-        Self {
-            whitelist,
-            path_ctx,
-            log_store,
-            notifier: Notifier::new(false),
+        let state = Arc::new(RwLock::new(RuntimeState {
+            monitoring_enabled: true,
             freeze_on_hit,
-            apply_firewall: true,
-        }
-    }
-
-    /// Attach a Windows Toast notifier for frozen/action/startup alerts.
-    pub fn with_notifier(mut self, notifier: Notifier) -> Self {
-        self.notifier = notifier;
-        self
+            notifications_enabled: false,
+            trusted_paths: Vec::new(),
+            whitelist: Some(whitelist),
+            whitelist_error: None,
+            whitelist_path: None,
+        }));
+        Self::new_shared(state, path_ctx, log_store)
     }
 
     /// Control whether `netsh advfirewall` rules are added (disabled during `--test-fire`).
@@ -680,27 +848,72 @@ impl Responder {
         self
     }
 
-    /// Conservative name check used before any freeze/suspend action.
-    #[allow(dead_code)]
-    pub fn is_protected(&self, process_name: &str) -> bool {
-        self.whitelist.is_protected_name(process_name)
-    }
-
     /// Evaluate safety rules for a resolved process without executing any side effects.
     pub fn evaluate(&self, info: &ProcessInfo) -> SafetyDecision {
+        let guard = match self.state.read() {
+            Ok(g) => g,
+            Err(_) => {
+                return SafetyDecision::FailSafeSkip {
+                    reason: "runtime state lock poisoned".to_string(),
+                };
+            }
+        };
+
+        if let Some(err) = &guard.whitelist_error {
+            return SafetyDecision::FailSafeSkip {
+                reason: format!("whitelist unavailable (never freezing): {err}"),
+            };
+        }
+        let Some(whitelist) = &guard.whitelist else {
+            return SafetyDecision::FailSafeSkip {
+                reason: "whitelist not loaded (never freezing)".to_string(),
+            };
+        };
+
+        if let Some(exe) = info.exe_path.as_deref() {
+            let norm = normalize_cmp_path(exe);
+            if guard
+                .trusted_paths
+                .iter()
+                .any(|p| normalize_cmp_path(p) == norm)
+            {
+                return SafetyDecision::Allow {
+                    reason: "explicitly trusted by user".to_string(),
+                };
+            }
+        }
+
         evaluate_process_safety(
             info.pid,
             std::process::id(),
             &info.process_name,
             info.exe_path.as_deref(),
             info.signer.as_deref(),
-            &self.whitelist,
+            whitelist,
             &self.path_ctx,
         )
     }
 
     /// Handle a decoy file-access event end-to-end: whitelist gate -> freeze -> firewall -> log.
     pub fn handle_decoy_hit(&self, info: &ProcessInfo, decoy_touched: &str) -> Result<HitOutcome> {
+        let (monitoring_enabled, freeze_on_hit, notifications_enabled) = {
+            let guard = self
+                .state
+                .read()
+                .map_err(|_| anyhow!("runtime state lock poisoned"))?;
+            (
+                guard.monitoring_enabled,
+                guard.freeze_on_hit,
+                guard.notifications_enabled,
+            )
+        };
+
+        if !monitoring_enabled {
+            return Ok(HitOutcome::SkippedFailSafe {
+                reason: "monitoring disabled in config.toml".to_string(),
+            });
+        }
+
         let decision = self.evaluate(info);
         let file_path = info
             .exe_path
@@ -741,7 +954,7 @@ impl Responder {
                     .ok_or_else(|| anyhow!("missing exe_path for actionable PID {}", info.pid))?;
                 let sha256 = sha256_file(exe_path).ok();
 
-                if !self.freeze_on_hit {
+                if !freeze_on_hit {
                     let record = EventRecord {
                         timestamp: now_utc_iso8601(),
                         file_path,
@@ -788,7 +1001,7 @@ impl Responder {
                 self.log_store.append(&record)?;
 
                 // 4. Fire native Windows Toast notification (best-effort).
-                self.notifier
+                Notifier::new(notifications_enabled)
                     .notify_process_frozen(&info.process_name, decoy_touched);
 
                 Ok(HitOutcome::Frozen { firewall_blocked })
@@ -798,12 +1011,7 @@ impl Responder {
 
     /// Convenience wrapper around [`terminate_and_quarantine`] using the default quarantine dir.
     #[allow(dead_code)]
-    pub fn quarantine(
-        &self,
-        pid: u32,
-        exe_path: &Path,
-        decoy_touched: &str,
-    ) -> Result<PathBuf> {
+    pub fn quarantine(&self, pid: u32, exe_path: &Path, decoy_touched: &str) -> Result<PathBuf> {
         terminate_and_quarantine(
             pid,
             exe_path,
@@ -884,7 +1092,10 @@ mod tests {
                 "SearchProtocolHost.exe",
                 r"C:\Windows\System32\SearchProtocolHost.exe",
             ),
-            ("chrome.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            (
+                "chrome.exe",
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            ),
         ];
 
         for (name, path) in allowed_cases {
@@ -950,5 +1161,78 @@ mod tests {
             &ctx,
         );
         assert_eq!(decision, SafetyDecision::Actionable);
+    }
+
+    #[test]
+    fn never_freezes_when_whitelist_failed_to_load() {
+        let state = Arc::new(RwLock::new(RuntimeState::from_loaded(
+            true,
+            true,
+            false,
+            Err(anyhow!("whitelist.toml missing")),
+        )));
+        let log_path =
+            std::env::temp_dir().join(format!("fypos-wl-failsafe-{}.jsonl", std::process::id()));
+        let responder = Responder::new_shared(state, windows_ctx(), LogStore::new(&log_path))
+            .with_firewall_rules(false);
+
+        let info = ProcessInfo {
+            pid: 4567,
+            process_name: "stealer.exe".to_string(),
+            exe_path: Some(r"C:\Users\Alice\AppData\Local\Temp\stealer.exe".to_string()),
+            ..Default::default()
+        };
+
+        assert!(matches!(
+            responder.evaluate(&info),
+            SafetyDecision::FailSafeSkip { .. }
+        ));
+        let outcome = responder.handle_decoy_hit(&info, "brave").unwrap();
+        assert!(matches!(outcome, HitOutcome::SkippedFailSafe { .. }));
+        let _ = fs::remove_file(&log_path);
+    }
+
+    #[test]
+    fn pid_identity_check_is_case_insensitive_and_strict() {
+        assert!(pid_matches_expected_path(
+            Some(r"C:/Users/Alice/Temp/Stealer.EXE"),
+            r"c:\users\alice\temp\stealer.exe"
+        ));
+        assert!(!pid_matches_expected_path(
+            Some(r"C:\Windows\System32\notepad.exe"),
+            r"C:\Users\Alice\Temp\stealer.exe"
+        ));
+        assert!(!pid_matches_expected_path(
+            None,
+            r"C:\Users\Alice\Temp\stealer.exe"
+        ));
+    }
+
+    #[test]
+    fn user_trusted_path_is_allowed() {
+        let wl = load_real_whitelist();
+        let state = Arc::new(RwLock::new(RuntimeState {
+            monitoring_enabled: true,
+            freeze_on_hit: true,
+            notifications_enabled: false,
+            trusted_paths: vec![r"C:\Users\Alice\Tools\backup.exe".to_string()],
+            whitelist: Some(wl),
+            whitelist_error: None,
+            whitelist_path: None,
+        }));
+        let log_path =
+            std::env::temp_dir().join(format!("fypos-trust-test-{}.jsonl", std::process::id()));
+        let responder = Responder::new_shared(state, windows_ctx(), LogStore::new(&log_path));
+        let info = ProcessInfo {
+            pid: 7777,
+            process_name: "backup.exe".to_string(),
+            exe_path: Some(r"c:\users\alice\tools\backup.exe".to_string()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            responder.evaluate(&info),
+            SafetyDecision::Allow { .. }
+        ));
+        let _ = fs::remove_file(&log_path);
     }
 }

@@ -103,7 +103,8 @@ fn show_windows_toast(title: &str, body: &str) -> windows::core::Result<()> {
     xml.LoadXml(&HSTRING::from(build_toast_xml(title, body)))?;
 
     let toast = ToastNotification::CreateToastNotification(&xml)?;
-    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(TOAST_APP_ID))?;
+    let notifier =
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(TOAST_APP_ID))?;
     notifier.Show(&toast)
 }
 
@@ -123,6 +124,8 @@ mod tests {
             "evil&co.exe touched 'passwords' & \"seed\"",
         );
         assert!(xml.contains("FYPOS: &lt;Frozen&gt;"));
-        assert!(xml.contains("evil&amp;co.exe touched &apos;passwords&apos; &amp; &quot;seed&quot;"));
+        assert!(
+            xml.contains("evil&amp;co.exe touched &apos;passwords&apos; &amp; &quot;seed&quot;")
+        );
     }
 }

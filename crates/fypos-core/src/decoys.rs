@@ -689,8 +689,10 @@ pub fn lookup_steam_path() -> Option<String> {
             return None;
         }
         let u16_slice: Vec<u16> = buf[..byte_len as usize]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         let trimmed_len = u16_slice
             .iter()
@@ -778,11 +780,13 @@ impl DecoyManifest {
         let path = path.as_ref();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("failed to create manifest dir {}", parent.display()))?;
+                fs::create_dir_all(parent).with_context(|| {
+                    format!("failed to create manifest dir {}", parent.display())
+                })?;
             }
         }
-        let raw = serde_json::to_string_pretty(self).context("failed to serialize decoy manifest")?;
+        let raw =
+            serde_json::to_string_pretty(self).context("failed to serialize decoy manifest")?;
         fs::write(path, raw)
             .with_context(|| format!("failed to write decoy manifest {}", path.display()))
     }
@@ -815,10 +819,17 @@ impl DecoyManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlantFileOutcome {
-    Planted { path: PathBuf, sha256: String },
-    AlreadyPlanted { path: PathBuf },
+    Planted {
+        path: PathBuf,
+        sha256: String,
+    },
+    AlreadyPlanted {
+        path: PathBuf,
+    },
     /// Existing file is not tracked by FYPOS manifest; left untouched.
-    SkippedExisting { path: PathBuf },
+    SkippedExisting {
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -829,13 +840,18 @@ pub struct PlantReport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifyOutcome {
-    Verified { path: PathBuf, sha256: String },
+    Verified {
+        path: PathBuf,
+        sha256: String,
+    },
     Modified {
         path: PathBuf,
         expected_sha256: String,
         actual_sha256: String,
     },
-    Missing { path: PathBuf },
+    Missing {
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -856,10 +872,16 @@ impl VerifyReport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoveOutcome {
-    Removed { path: PathBuf },
-    AlreadyMissing { path: PathBuf },
+    Removed {
+        path: PathBuf,
+    },
+    AlreadyMissing {
+        path: PathBuf,
+    },
     /// File was modified after planting and `force` was false.
-    SkippedModified { path: PathBuf },
+    SkippedModified {
+        path: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Default)]

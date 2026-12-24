@@ -1,16 +1,19 @@
-//! Tab 2: History & Quarantine — plain-English event log, quarantine actions, recovery checklist.
+//! Tab 2: History & Quarantine — plain-English event cards with collapsed details,
+//! PID-verified Resume (removes firewall block) / Quarantine, confirmed Trust, recovery checklist.
 
 use eframe::egui::{self, RichText, ScrollArea};
 use fypos_core::{
-    verify_authenticode, EventAction, EventRecord, LogStore, EVENTS_LOG_PATH, QUARANTINE_DIR,
+    verify_authenticode, Config, EventAction, EventRecord, LogStore, EVENTS_LOG_PATH,
+    QUARANTINE_DIR,
 };
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::theme::{
-    badge, card_frame, BAD_BG, BAD_FG, NEUTRAL_BG, NEUTRAL_FG, OK_BG, OK_FG, TEXT_MUTED, WARN_BG,
-    WARN_FG,
+    badge, card_frame, detect_daemon_exe_path, display_name_for_decoy, BAD_BG, BAD_FG, NEUTRAL_BG,
+    NEUTRAL_FG, OK_BG, OK_FG, TEXT_MUTED, WARN_BG, WARN_FG,
 };
 
 #[derive(Debug, Clone)]
@@ -26,6 +29,8 @@ pub struct HistoryTab {
     signature_cache: HashMap<String, bool>,
     quarantine_files: Vec<QuarantinedFile>,
     confirm_delete: Option<PathBuf>,
+    confirm_restore: Option<PathBuf>,
+    confirm_trust: Option<EventRecord>,
     show_checklist: bool,
     status_message: Option<String>,
 }
@@ -37,6 +42,8 @@ impl HistoryTab {
             signature_cache: HashMap::new(),
             quarantine_files: Vec::new(),
             confirm_delete: None,
+            confirm_restore: None,
+            confirm_trust: None,
             show_checklist: false,
             status_message: None,
         };
@@ -49,13 +56,13 @@ impl HistoryTab {
         let mut events = store.read_all().unwrap_or_default();
         events.reverse(); // Newest first.
 
-        // Cache Authenticode check once per unique executable path on disk.
         for ev in &events {
             if !self.signature_cache.contains_key(&ev.file_path) {
                 let p = Path::new(&ev.file_path);
                 if p.exists() && p.is_file() {
                     let sig = verify_authenticode(p);
-                    self.signature_cache.insert(ev.file_path.clone(), sig.is_valid);
+                    self.signature_cache
+                        .insert(ev.file_path.clone(), sig.is_valid);
                 }
             }
         }
@@ -77,9 +84,7 @@ impl HistoryTab {
                     continue;
                 }
                 let raw_name = entry.file_name().to_string_lossy().to_string();
-                let stripped = raw_name
-                    .strip_suffix(".quarantined")
-                    .unwrap_or(&raw_name);
+                let stripped = raw_name.strip_suffix(".quarantined").unwrap_or(&raw_name);
                 let display_name = stripped
                     .split_once('_')
                     .map(|(_, rest)| rest.to_string())
@@ -102,8 +107,8 @@ impl HistoryTab {
         self.quarantine_files = qfiles;
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+    pub fn ui(&mut self, ui: &mut egui::Ui, config: &mut Config, save_config: &mut bool) {
+        ui.horizontal_wrapped(|ui| {
             ui.heading("History & Quarantine");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Refresh").clicked() {
@@ -114,7 +119,10 @@ impl HistoryTab {
                 } else {
                     "I think I got hacked"
                 };
-                if ui.button(RichText::new(checklist_label).color(WARN_FG)).clicked() {
+                if ui
+                    .button(RichText::new(checklist_label).color(WARN_FG))
+                    .clicked()
+                {
                     self.show_checklist = !self.show_checklist;
                 }
             });
@@ -140,20 +148,58 @@ impl HistoryTab {
             ui.add_space(8.0_f32);
         }
 
+        if let Some(target) = self.confirm_trust.clone() {
+            card_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new("Confirm Trust Executable")
+                        .color(WARN_FG)
+                        .strong(),
+                );
+                ui.label(format!(
+                    "FYPOS will stop freezing '{}' and remove its outbound firewall block rule.",
+                    target.file_path
+                ));
+                if let Some(hash) = &target.sha256 {
+                    ui.label(
+                        RichText::new(format!("SHA-256: {hash}"))
+                            .color(TEXT_MUTED)
+                            .monospace(),
+                    );
+                }
+                ui.add_space(4.0_f32);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(RichText::new("Confirm Trust").color(OK_FG))
+                        .clicked()
+                    {
+                        self.trust_event_path(&target, config, save_config);
+                        self.confirm_trust = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_trust = None;
+                    }
+                });
+            });
+            ui.add_space(8.0_f32);
+        }
+
         if let Some(msg) = &self.status_message {
-            ui.label(RichText::new(msg).color(TEXT_MUTED).small());
+            ui.add(egui::Label::new(RichText::new(msg).color(TEXT_MUTED)).wrap());
             ui.add_space(4.0_f32);
         }
 
-        let available_h = ui.available_height().max(220.0_f32);
-        let events_h = (available_h * 0.62_f32).max(120.0_f32);
+        let available_h = ui.available_height().max(240.0_f32);
+        let events_h = (available_h * 0.62_f32).max(140.0_f32);
         let quarantine_h = (available_h - events_h - 16.0_f32).max(100.0_f32);
+
+        let mut resume_req: Option<EventRecord> = None;
+        let mut quarantine_req: Option<EventRecord> = None;
 
         // Events panel.
         card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Detection History").strong());
-                ui.label(RichText::new(EVENTS_LOG_PATH).color(TEXT_MUTED).small().monospace());
+                ui.label(RichText::new(EVENTS_LOG_PATH).color(TEXT_MUTED).monospace());
             });
             ui.add_space(6.0_f32);
             ui.separator();
@@ -161,14 +207,14 @@ impl HistoryTab {
 
             ScrollArea::vertical()
                 .id_salt("history_events_scroll")
-                .max_height((events_h - 48.0_f32).max(80.0_f32))
+                .max_height((events_h - 52.0_f32).max(80.0_f32))
                 .show(ui, |ui| {
                     if self.events.is_empty() {
                         ui.label(RichText::new("No decoy hits recorded yet.").color(TEXT_MUTED));
                         return;
                     }
 
-                    for ev in &self.events {
+                    for (idx, ev) in self.events.iter().enumerate() {
                         let proc_label = if ev.process_name.is_empty() {
                             Path::new(&ev.file_path)
                                 .file_name()
@@ -177,17 +223,29 @@ impl HistoryTab {
                         } else {
                             ev.process_name.clone()
                         };
-                        let plain_line = format!("{proc_label} → opened {} decoy", ev.decoy_touched);
+                        let decoy_label = display_name_for_decoy(&ev.decoy_touched);
+                        let plain_line = format!("{proc_label} → opened {decoy_label}");
                         let path_lower = ev.file_path.to_ascii_lowercase();
                         let unsigned = self.signature_cache.get(&ev.file_path) == Some(&false);
+                        let already_trusted = config
+                            .trusted_paths
+                            .iter()
+                            .any(|p| p.eq_ignore_ascii_case(&ev.file_path));
 
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(&plain_line).strong());
                             match ev.action {
                                 EventAction::Frozen => badge(ui, "frozen", BAD_FG, BAD_BG),
-                                EventAction::Quarantined => badge(ui, "quarantined", BAD_FG, BAD_BG),
-                                EventAction::AllowedWhitelisted => badge(ui, "whitelisted", OK_FG, OK_BG),
+                                EventAction::Quarantined => {
+                                    badge(ui, "quarantined", BAD_FG, BAD_BG)
+                                }
+                                EventAction::AllowedWhitelisted => {
+                                    badge(ui, "whitelisted", OK_FG, OK_BG)
+                                }
                                 EventAction::Logged => badge(ui, "logged", NEUTRAL_FG, NEUTRAL_BG),
+                            }
+                            if already_trusted {
+                                badge(ui, "trusted", OK_FG, OK_BG);
                             }
                             if unsigned {
                                 badge(ui, "unsigned", WARN_FG, WARN_BG);
@@ -200,35 +258,67 @@ impl HistoryTab {
                             }
                         });
 
-                        let hash_short = ev
-                            .sha256
-                            .as_deref()
-                            .map(|h| format!("sha256:{}", &h[..12.min(h.len())]))
-                            .unwrap_or_default();
-                        ui.label(
-                            RichText::new(format!(
-                                "{}  |  {}  {}",
-                                ev.timestamp, ev.file_path, hash_short
-                            ))
-                            .color(TEXT_MUTED)
-                            .monospace()
-                            .small(),
-                        );
-                        if let Some(parent) = &ev.parent_process {
-                            ui.label(
-                                RichText::new(format!("parent: {parent}"))
-                                    .color(TEXT_MUTED)
-                                    .small(),
-                            );
+                        // Action buttons for actionable events.
+                        if matches!(ev.action, EventAction::Frozen | EventAction::Logged)
+                            && ev.decoy_touched != "whitelist-load-error"
+                        {
+                            ui.horizontal_wrapped(|ui| {
+                                if ev.action == EventAction::Frozen && ev.pid > 0 {
+                                    if ui.button("Resume").clicked() {
+                                        resume_req = Some(ev.clone());
+                                    }
+                                    if ui
+                                        .button(RichText::new("Quarantine").color(BAD_FG))
+                                        .clicked()
+                                    {
+                                        quarantine_req = Some(ev.clone());
+                                    }
+                                }
+                                if !already_trusted && ui.button("Trust").clicked() {
+                                    self.confirm_trust = Some(ev.clone());
+                                }
+                            });
                         }
-                        if let Some(cmd) = &ev.command_line {
+
+                        // Technical details collapsed by default.
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!("Details ({})", ev.timestamp)).color(TEXT_MUTED),
+                        )
+                        .id_salt(("event_details", idx))
+                        .default_open(false)
+                        .show(ui, |ui| {
                             ui.label(
-                                RichText::new(format!("cmd: {cmd}"))
+                                RichText::new(format!("Path: {}", ev.file_path))
                                     .color(TEXT_MUTED)
-                                    .monospace()
-                                    .small(),
+                                    .monospace(),
                             );
-                        }
+                            if ev.pid > 0 {
+                                ui.label(
+                                    RichText::new(format!("PID: {}", ev.pid))
+                                        .color(TEXT_MUTED)
+                                        .monospace(),
+                                );
+                            }
+                            if let Some(hash) = &ev.sha256 {
+                                ui.label(
+                                    RichText::new(format!("SHA-256: {hash}"))
+                                        .color(TEXT_MUTED)
+                                        .monospace(),
+                                );
+                            }
+                            if let Some(parent) = &ev.parent_process {
+                                ui.label(
+                                    RichText::new(format!("Parent: {parent}")).color(TEXT_MUTED),
+                                );
+                            }
+                            if let Some(cmd) = &ev.command_line {
+                                ui.label(
+                                    RichText::new(format!("Command line: {cmd}"))
+                                        .color(TEXT_MUTED)
+                                        .monospace(),
+                                );
+                            }
+                        });
                         ui.separator();
                     }
                 });
@@ -241,9 +331,9 @@ impl HistoryTab {
         let mut delete_exec: Option<PathBuf> = None;
 
         card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Quarantine").strong());
-                ui.label(RichText::new(QUARANTINE_DIR).color(TEXT_MUTED).small().monospace());
+                ui.label(RichText::new(QUARANTINE_DIR).color(TEXT_MUTED).monospace());
             });
             ui.add_space(6.0_f32);
             ui.separator();
@@ -251,7 +341,7 @@ impl HistoryTab {
 
             ScrollArea::vertical()
                 .id_salt("quarantine_files_scroll")
-                .max_height((quarantine_h - 48.0_f32).max(60.0_f32))
+                .max_height((quarantine_h - 52.0_f32).max(60.0_f32))
                 .show(ui, |ui| {
                     if self.quarantine_files.is_empty() {
                         ui.label(RichText::new("Quarantine folder is empty.").color(TEXT_MUTED));
@@ -259,49 +349,95 @@ impl HistoryTab {
                     }
 
                     for qf in &self.quarantine_files {
-                        let confirming =
+                        let confirming_delete =
                             self.confirm_delete.as_deref() == Some(qf.quarantined_path.as_path());
-                        ui.horizontal(|ui| {
+                        let confirming_restore =
+                            self.confirm_restore.as_deref() == Some(qf.quarantined_path.as_path());
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(&qf.display_name).strong());
                             ui.label(
                                 RichText::new(format!("({} bytes)", qf.size_bytes))
-                                    .color(TEXT_MUTED)
-                                    .small(),
+                                    .color(TEXT_MUTED),
                             );
                             badge(ui, "quarantined", BAD_FG, BAD_BG);
 
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if confirming {
-                                    if ui
-                                        .button(RichText::new("Confirm Delete").color(BAD_FG))
-                                        .clicked()
-                                    {
-                                        delete_exec = Some(qf.quarantined_path.clone());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if confirming_delete {
+                                        if ui
+                                            .button(RichText::new("Confirm Delete").color(BAD_FG))
+                                            .clicked()
+                                        {
+                                            delete_exec = Some(qf.quarantined_path.clone());
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            self.confirm_delete = None;
+                                        }
+                                        ui.label(RichText::new("Permanent!").color(BAD_FG));
+                                    } else if confirming_restore {
+                                        if ui
+                                            .button(RichText::new("Confirm Restore").color(WARN_FG))
+                                            .clicked()
+                                        {
+                                            restore_req = Some(qf.clone());
+                                            self.confirm_restore = None;
+                                        }
+                                        if ui.button("Cancel").clicked() {
+                                            self.confirm_restore = None;
+                                        }
+                                    } else {
+                                        if ui
+                                            .button(RichText::new("Delete for good").color(BAD_FG))
+                                            .clicked()
+                                        {
+                                            self.confirm_restore = None;
+                                            self.confirm_delete = Some(qf.quarantined_path.clone());
+                                        }
+                                        if ui.button("Restore").clicked() {
+                                            self.confirm_delete = None;
+                                            self.confirm_restore =
+                                                Some(qf.quarantined_path.clone());
+                                        }
                                     }
-                                    if ui.button("Cancel").clicked() {
-                                        self.confirm_delete = None;
-                                    }
-                                    ui.label(
-                                        RichText::new("Permanent!").color(BAD_FG).small(),
-                                    );
-                                } else {
-                                    if ui
-                                        .button(RichText::new("Delete for good").color(BAD_FG))
-                                        .clicked()
-                                    {
-                                        self.confirm_delete = Some(qf.quarantined_path.clone());
-                                    }
-                                    if ui.button("Restore").clicked() {
-                                        restore_req = Some(qf.clone());
-                                    }
-                                }
-                            });
+                                },
+                            );
                         });
+                        if confirming_restore {
+                            let target_label = qf
+                                .original_path
+                                .as_deref()
+                                .unwrap_or("choose destination folder on confirm");
+                            ui.label(
+                                RichText::new(format!(
+                                    "Restore '{}' to: {target_label}",
+                                    qf.display_name
+                                ))
+                                .color(WARN_FG),
+                            );
+                        }
                         ui.separator();
                     }
                 });
         });
 
+        if let Some(ev) = resume_req {
+            self.run_daemon_action(
+                &["--resume-pid", &ev.pid.to_string(), &ev.file_path],
+                "Resume",
+            );
+        }
+        if let Some(ev) = quarantine_req {
+            self.run_daemon_action(
+                &[
+                    "--quarantine-pid",
+                    &ev.pid.to_string(),
+                    &ev.file_path,
+                    &ev.decoy_touched,
+                ],
+                "Quarantine",
+            );
+        }
         if let Some(qf) = restore_req {
             self.restore_file(&qf);
         }
@@ -317,6 +453,49 @@ impl HistoryTab {
             self.confirm_delete = None;
             self.refresh();
         }
+    }
+
+    fn trust_event_path(&mut self, ev: &EventRecord, config: &mut Config, save_config: &mut bool) {
+        if !config
+            .trusted_paths
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&ev.file_path))
+        {
+            config.trusted_paths.push(ev.file_path.clone());
+            *save_config = true;
+        }
+        self.run_daemon_action(&["--unblock-exe", &ev.file_path], "Remove firewall block");
+        self.status_message = Some(format!(
+            "Trusted '{}' in config.toml. FYPOS will ignore it in future events.",
+            ev.file_path
+        ));
+    }
+
+    fn run_daemon_action(&mut self, args: &[&str], label: &str) {
+        let Some(exe) = detect_daemon_exe_path() else {
+            self.status_message = Some(format!(
+                "{label} failed: could not locate fypos-daemon.exe next to UI or in target\\debug."
+            ));
+            return;
+        };
+        match Command::new(&exe).args(args).output() {
+            Ok(out) if out.status.success() => {
+                let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                self.status_message = Some(if msg.is_empty() {
+                    format!("{label} succeeded.")
+                } else {
+                    msg
+                });
+            }
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                self.status_message = Some(format!("{label} failed ({}): {err}", out.status));
+            }
+            Err(err) => {
+                self.status_message = Some(format!("{label} failed to invoke daemon: {err}"));
+            }
+        }
+        self.refresh();
     }
 
     fn restore_file(&mut self, qf: &QuarantinedFile) {

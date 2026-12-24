@@ -203,9 +203,8 @@ fn extract_signer_name(wide_path: &[u16]) -> Option<String> {
             return None;
         }
 
-        let name_len = unsafe {
-            CertGetNameStringW(cert_ctx, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, None)
-        };
+        let name_len =
+            unsafe { CertGetNameStringW(cert_ctx, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, None) };
         let signer = if name_len > 1 {
             let mut name_buf = vec![0u16; name_len as usize];
             let written = unsafe {
@@ -218,7 +217,9 @@ fn extract_signer_name(wide_path: &[u16]) -> Option<String> {
                 )
             };
             if written > 1 {
-                Some(String::from_utf16_lossy(&name_buf[..(written as usize - 1)]))
+                Some(String::from_utf16_lossy(
+                    &name_buf[..(written as usize - 1)],
+                ))
             } else {
                 None
             }

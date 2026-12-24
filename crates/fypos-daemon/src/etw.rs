@@ -11,7 +11,7 @@ use ferrisetw::trace::UserTrace;
 use ferrisetw::EventRecord;
 use fypos_core::DecoyManifest;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::responder::{resolve_process_info, Responder};
 
@@ -95,7 +95,8 @@ impl DevicePathMap {
             }
             let letter = (b'A' + bit as u8) as char;
             let dos_name: Vec<u16> = format!("{letter}:\0").encode_utf16().collect();
-            let len = unsafe { QueryDosDeviceW(PCWSTR::from_raw(dos_name.as_ptr()), Some(&mut buf)) };
+            let len =
+                unsafe { QueryDosDeviceW(PCWSTR::from_raw(dos_name.as_ptr()), Some(&mut buf)) };
             if len == 0 {
                 continue;
             }
@@ -136,7 +137,10 @@ pub struct EtwMonitor {
 
 impl EtwMonitor {
     /// Start a live `Microsoft-Windows-Kernel-File` ETW session (requires elevation).
-    pub fn start(index: Arc<DecoyPathIndex>, responder: Arc<Responder>) -> Result<Self> {
+    ///
+    /// Reads `index` through an `Arc<RwLock<DecoyPathIndex>>` so manifest updates take
+    /// effect immediately while the monitor is running.
+    pub fn start(index: Arc<RwLock<DecoyPathIndex>>, responder: Arc<Responder>) -> Result<Self> {
         let device_map = Arc::new(DevicePathMap::from_system());
         let file_objects: Arc<Mutex<HashMap<u64, String>>> = Arc::new(Mutex::new(HashMap::new()));
 
@@ -144,7 +148,14 @@ impl EtwMonitor {
             .any(KERNEL_FILE_KEYWORDS)
             .level(4)
             .add_callback(move |record: &EventRecord, locator: &SchemaLocator| {
-                handle_etw_event(record, locator, &index, &device_map, &file_objects, &responder);
+                handle_etw_event(
+                    record,
+                    locator,
+                    &index,
+                    &device_map,
+                    &file_objects,
+                    &responder,
+                );
             })
             .build();
 
@@ -172,7 +183,7 @@ impl EtwMonitor {
 fn handle_etw_event(
     record: &EventRecord,
     locator: &SchemaLocator,
-    index: &DecoyPathIndex,
+    index: &RwLock<DecoyPathIndex>,
     device_map: &DevicePathMap,
     file_objects: &Mutex<HashMap<u64, String>>,
     responder: &Responder,
@@ -208,7 +219,11 @@ fn handle_etw_event(
         };
         let converted = device_map.to_dos_path(&raw_name);
         // Only cache decoy-matching FileObjects to keep memory overhead near zero.
-        if index.match_path(&converted).is_some() {
+        let is_decoy = index
+            .read()
+            .map(|idx| idx.match_path(&converted).is_some())
+            .unwrap_or(false);
+        if is_decoy {
             if let Ok(file_obj) = parser.try_parse::<u64>("FileObject") {
                 if let Ok(mut map) = file_objects.lock() {
                     if map.len() >= MAX_TRACKED_FILE_OBJECTS {
@@ -232,14 +247,20 @@ fn handle_etw_event(
         cached.clone()
     };
 
-    let Some(decoy_id) = index.match_path(&dos_path) else {
-        return;
+    let decoy_id = {
+        let Ok(idx) = index.read() else {
+            return;
+        };
+        let Some(id) = idx.match_path(&dos_path) else {
+            return;
+        };
+        id.to_string()
     };
 
     let pid = record.process_id();
     let info = resolve_process_info(pid);
-    if let Err(err) = responder.handle_decoy_hit(&info, decoy_id) {
-        tracing::error!(pid, decoy = decoy_id, %err, "failed to handle decoy hit");
+    if let Err(err) = responder.handle_decoy_hit(&info, &decoy_id) {
+        tracing::error!(pid, decoy = %decoy_id, %err, "failed to handle decoy hit");
     }
 }
 
@@ -250,7 +271,10 @@ mod tests {
     #[test]
     fn decoy_path_index_matches_case_insensitive_and_extended_paths() {
         let mut idx = DecoyPathIndex::default();
-        idx.insert(r"C:\Users\Alice\Documents\passwords.txt", "documents-passwords");
+        idx.insert(
+            r"C:\Users\Alice\Documents\passwords.txt",
+            "documents-passwords",
+        );
         assert_eq!(
             idx.match_path(r"\\?\c:/users/alice/documents/PASSWORDS.TXT"),
             Some("documents-passwords")

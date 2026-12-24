@@ -39,7 +39,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#UiExe}"; Tasks: desktopicon
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
 
 [Run]
-Filename: "schtasks.exe"; Parameters: "/Create /TN ""FYPOS"" /SC ONLOGON /RL HIGHEST /TR ""\""{app}\{#DaemonExe}\"""" /F"; Flags: runhidden waituntilterminated; StatusMsg: "Registering FYPOS elevated startup task..."
+Filename: "schtasks.exe"; Parameters: "/Create /TN ""FYPOS"" /SC ONLOGON /RL HIGHEST /TR ""\""{app}\{#DaemonExe}\"" --daemon"" /F"; Flags: runhidden waituntilterminated; StatusMsg: "Registering FYPOS elevated startup task..."
 Filename: "{app}\{#UiExe}"; Description: "Launch FYPOS"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

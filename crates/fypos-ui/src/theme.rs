@@ -1,13 +1,16 @@
 //! Pitch-black (`#000000` / `#0a0a0a`) high-contrast theme and minimal UI helpers.
 
-use eframe::egui::{self, Color32, Margin, RichText, Rounding, Stroke, Vec2, Visuals};
+use eframe::egui::{
+    self, Color32, FontId, Margin, RichText, Rounding, Stroke, TextStyle, Vec2, Visuals,
+};
 
 pub const BG_BLACK: Color32 = Color32::from_rgb(0, 0, 0);
 pub const SURFACE: Color32 = Color32::from_rgb(10, 10, 10);
 pub const SURFACE_ALT: Color32 = Color32::from_rgb(18, 18, 20);
-pub const BORDER: Color32 = Color32::from_rgb(34, 34, 40);
+pub const BORDER: Color32 = Color32::from_rgb(38, 38, 46);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(244, 244, 246);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 163, 175);
+/// Higher-contrast muted text so secondary labels stay comfortably readable on pitch black.
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(184, 190, 200);
 pub const ACCENT: Color32 = Color32::from_rgb(96, 165, 250);
 
 pub const OK_FG: Color32 = Color32::from_rgb(52, 211, 153);
@@ -19,8 +22,8 @@ pub const WARN_BG: Color32 = Color32::from_rgb(36, 24, 7);
 pub const BAD_FG: Color32 = Color32::from_rgb(248, 113, 113);
 pub const BAD_BG: Color32 = Color32::from_rgb(36, 12, 12);
 
-pub const NEUTRAL_FG: Color32 = Color32::from_rgb(161, 161, 170);
-pub const NEUTRAL_BG: Color32 = Color32::from_rgb(20, 20, 24);
+pub const NEUTRAL_FG: Color32 = Color32::from_rgb(190, 194, 204);
+pub const NEUTRAL_BG: Color32 = Color32::from_rgb(22, 22, 28);
 
 pub fn apply_pitch_black_theme(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
@@ -51,6 +54,18 @@ pub fn apply_pitch_black_theme(ctx: &egui::Context) {
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
 
     ctx.set_visuals(visuals);
+
+    // Enlarge base and secondary font sizes for comfortable readability.
+    let mut style = (*ctx.style()).clone();
+    style.text_styles = [
+        (TextStyle::Heading, FontId::proportional(19.0_f32)),
+        (TextStyle::Body, FontId::proportional(14.0_f32)),
+        (TextStyle::Button, FontId::proportional(14.0_f32)),
+        (TextStyle::Small, FontId::proportional(12.5_f32)),
+        (TextStyle::Monospace, FontId::monospace(13.0_f32)),
+    ]
+    .into();
+    ctx.set_style(style);
 }
 
 /// High-contrast surface container (`#0a0a0a` with subtle 1px border).
@@ -66,11 +81,11 @@ pub fn card_frame() -> egui::Frame {
 pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
     egui::Frame::none()
         .fill(bg)
-        .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.35)))
+        .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.4)))
         .rounding(Rounding::same(4.0_f32))
-        .inner_margin(Margin::symmetric(6.0_f32, 2.0_f32))
+        .inner_margin(Margin::symmetric(7.0_f32, 3.0_f32))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).color(fg).size(11.0_f32).strong());
+            ui.label(RichText::new(text).color(fg).size(12.0_f32).strong());
         });
 }
 
@@ -99,4 +114,60 @@ pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
     painter.circle_filled(egui::pos2(x, rect.center().y), radius, knob);
 
     response.changed()
+}
+
+/// Convert an internal decoy ID into a readable display label without changing the ID itself.
+pub fn display_name_for_decoy(id: &str) -> String {
+    match id {
+        "aws" => "AWS Credentials".to_string(),
+        "keepass" => "KeePass Database".to_string(),
+        "rdp-file" => "Remote Desktop (RDP)".to_string(),
+        "ssh-backup" => "SSH Backup Key".to_string(),
+        "git-credentials" => "Git Credentials".to_string(),
+        "opera-gx" => "Opera GX".to_string(),
+        "discord-ptb" => "Discord PTB".to_string(),
+        "discord-canary" => "Discord Canary".to_string(),
+        "inner-discord" => "Discord (Embedded Bait)".to_string(),
+        "inner-discord-ptb" => "Discord PTB (Embedded Bait)".to_string(),
+        "inner-discord-canary" => "Discord Canary (Embedded Bait)".to_string(),
+        "mremoteng" => "mRemoteNG".to_string(),
+        "winscp" => "WinSCP".to_string(),
+        "openvpn" => "OpenVPN".to_string(),
+        "filezilla" => "FileZilla".to_string(),
+        "obs" => "OBS Studio".to_string(),
+        "metamask" => "MetaMask".to_string(),
+        "chrome-first" => "Chrome (Primary Bait Profile)".to_string(),
+        "edge-first" => "Edge (Primary Bait Profile)".to_string(),
+        "brave-first" => "Brave (Primary Bait Profile)".to_string(),
+        "test-fire-decoy" => "Test Fire Decoy".to_string(),
+        other => other
+            .split('-')
+            .filter(|p| !p.is_empty())
+            .map(|word| {
+                let mut chars = word.chars();
+                match chars.next() {
+                    Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// Locate `fypos-daemon.exe` next to `fypos-ui.exe` or under `target\debug\`.
+pub fn detect_daemon_exe_path() -> Option<std::path::PathBuf> {
+    if let Ok(me) = std::env::current_exe() {
+        if let Some(dir) = me.parent() {
+            let sibling = dir.join("fypos-daemon.exe");
+            if sibling.exists() {
+                return Some(sibling);
+            }
+        }
+    }
+    let debug = std::path::PathBuf::from(r"target\debug\fypos-daemon.exe");
+    if debug.exists() {
+        return Some(debug);
+    }
+    None
 }

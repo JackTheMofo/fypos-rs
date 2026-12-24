@@ -109,7 +109,11 @@ pub fn parse_release_json(raw: &str) -> Result<ReleaseInfo> {
 
 /// Parse a semantic version string such as `"v1.0.0"`, `"1.2.3"`, or `"v1.2.3-rc.1"`.
 pub fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
-    let stripped = version.trim().strip_prefix('v').or_else(|| version.trim().strip_prefix('V')).unwrap_or(version.trim());
+    let stripped = version
+        .trim()
+        .strip_prefix('v')
+        .or_else(|| version.trim().strip_prefix('V'))
+        .unwrap_or(version.trim());
     let core = stripped.split(['-', '+']).next()?;
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
@@ -188,7 +192,8 @@ mod tests {
         assert_eq!(info.tag_name, "v1.0.0");
         assert_eq!(info.assets.len(), 2);
 
-        let sums = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fypos-daemon.exe\n";
+        let sums =
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  fypos-daemon.exe\n";
         assert_eq!(
             lookup_sha256sum(sums, "fypos-daemon.exe").as_deref(),
             Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
@@ -201,7 +206,11 @@ mod tests {
         fs::write(&path, b"").unwrap();
         let empty_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         assert!(verify_sha256_checksum(&path, empty_sha).is_ok());
-        assert!(verify_sha256_checksum(&path, "0000000000000000000000000000000000000000000000000000000000000000").is_err());
+        assert!(verify_sha256_checksum(
+            &path,
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        )
+        .is_err());
         let _ = fs::remove_file(&path);
     }
 }

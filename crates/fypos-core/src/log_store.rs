@@ -133,6 +133,21 @@ pub fn now_utc_iso8601() -> String {
     format_unix_utc(secs)
 }
 
+/// Return the current local wall-clock time formatted as `YYYY-MM-DD HH:MM:SS`.
+#[cfg(windows)]
+pub fn now_local_display() -> String {
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+    )
+}
+
+#[cfg(not(windows))]
+pub fn now_local_display() -> String {
+    now_utc_iso8601().replace('T', " ").replace('Z', " UTC")
+}
+
 fn format_unix_utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;

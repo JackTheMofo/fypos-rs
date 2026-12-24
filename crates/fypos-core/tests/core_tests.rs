@@ -1,8 +1,9 @@
 use fypos_core::{
-    assess_suspicious_entry, diff_baselines, extract_executable_path, now_utc_iso8601, sha256_hex,
-    verify_authenticode, Config, DecoyManager, DecoyManifest, DecoySpec, EventAction, EventRecord,
-    LogStore, PathContext, PlantFileOutcome, RemoveOutcome, StartupBaseline, StartupDiff,
-    StartupEntry, StartupSource, VerifyOutcome, WhitelistSpec,
+    assess_suspicious_entry, classify_protection_state, diff_baselines, extract_executable_path,
+    list_startup_backups, now_utc_iso8601, restore_startup_backup, save_startup_backup, sha256_hex,
+    verify_authenticode, Config, DaemonStatus, DecoyManager, DecoyManifest, DecoySpec, EventAction,
+    EventRecord, LogStore, PathContext, PlantFileOutcome, ProtectionState, RemoveOutcome,
+    StartupBaseline, StartupDiff, StartupEntry, StartupSource, VerifyOutcome, WhitelistSpec,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -19,7 +20,10 @@ fn repo_spec_path(name: &str) -> PathBuf {
 fn test_path_context(root: &TempDir) -> PathContext {
     let base = root.path();
     let mut ctx = PathContext::with_env([
-        ("USERPROFILE", base.join("User").to_string_lossy().to_string()),
+        (
+            "USERPROFILE",
+            base.join("User").to_string_lossy().to_string(),
+        ),
         (
             "APPDATA",
             base.join("User\\AppData\\Roaming")
@@ -244,6 +248,7 @@ fn config_and_events_jsonl_round_trip() {
         auto_update_enabled: true,
         enabled_decoys: vec!["brave".to_string(), "steam".to_string()],
         custom_decoy_paths: Default::default(),
+        trusted_paths: Default::default(),
     };
     cfg.save(&cfg_path).unwrap();
     let loaded_cfg = Config::load(&cfg_path).unwrap();
@@ -390,7 +395,11 @@ fn startup_scanner_diff_and_suspicious_heuristics() {
 
     let baseline = StartupBaseline {
         captured_at: "2026-12-24T10:00:00Z".to_string(),
-        entries: vec![legit_signed.clone(), unchanged.clone(), removed_entry.clone()],
+        entries: vec![
+            legit_signed.clone(),
+            unchanged.clone(),
+            removed_entry.clone(),
+        ],
     };
     let current = StartupBaseline {
         captured_at: "2026-12-24T12:00:00Z".to_string(),
@@ -413,7 +422,9 @@ fn startup_scanner_diff_and_suspicious_heuristics() {
     assert_eq!(diff.suspicious.len(), 5);
 
     let temp_reasons = assess_suspicious_entry(&suspicious_temp, &ctx);
-    assert!(temp_reasons.iter().any(|r| r.contains("Temp") || r.contains("TEMP")));
+    assert!(temp_reasons
+        .iter()
+        .any(|r| r.contains("Temp") || r.contains("TEMP")));
     assert!(temp_reasons.iter().any(|r| r.contains("Authenticode")));
 
     let ps_reasons = assess_suspicious_entry(&suspicious_ps, &ctx);
@@ -448,4 +459,110 @@ fn authenticode_handles_unsigned_temp_file() {
     let sig = verify_authenticode(&dummy);
     assert!(!sig.is_valid);
     assert!(sig.signer.is_none());
+}
+
+#[test]
+fn classifies_all_protection_states() {
+    let now = 1_700_000_100;
+    let healthy = DaemonStatus {
+        pid: 1234,
+        updated_at_unix: now - 2,
+        updated_at: "2026-12-24T12:00:00Z".to_string(),
+        monitoring_enabled: true,
+        etw_running: true,
+        armed_decoys: 5,
+        error: None,
+    };
+
+    assert_eq!(
+        classify_protection_state(false, Some(&healthy), now, 5),
+        ProtectionState::Off
+    );
+    assert_eq!(
+        classify_protection_state(true, None, now, 5),
+        ProtectionState::NotRunning
+    );
+
+    let stale = DaemonStatus {
+        updated_at_unix: now - 60,
+        ..healthy.clone()
+    };
+    assert_eq!(
+        classify_protection_state(true, Some(&stale), now, 5),
+        ProtectionState::NotRunning
+    );
+
+    let err_status = DaemonStatus {
+        error: Some("whitelist missing".to_string()),
+        ..healthy.clone()
+    };
+    assert_eq!(
+        classify_protection_state(true, Some(&err_status), now, 5),
+        ProtectionState::Error("whitelist missing".to_string())
+    );
+
+    let etw_stopped = DaemonStatus {
+        etw_running: false,
+        ..healthy.clone()
+    };
+    assert!(matches!(
+        classify_protection_state(true, Some(&etw_stopped), now, 5),
+        ProtectionState::Error(_)
+    ));
+
+    let no_decoys = DaemonStatus {
+        armed_decoys: 0,
+        ..healthy.clone()
+    };
+    assert_eq!(
+        classify_protection_state(true, Some(&no_decoys), now, 0),
+        ProtectionState::NoDecoysArmed
+    );
+
+    assert_eq!(
+        classify_protection_state(true, Some(&healthy), now, 5),
+        ProtectionState::Protected
+    );
+
+    // DaemonStatus atomic save/load round-trip.
+    let temp = TempDir::new().unwrap();
+    let status_path = temp.path().join("daemon_status.json");
+    healthy.save(&status_path).unwrap();
+    assert_eq!(DaemonStatus::load(&status_path).unwrap(), healthy);
+}
+
+#[test]
+fn startup_backup_save_list_and_restore_folder_file() {
+    let temp = TempDir::new().unwrap();
+    let backup_dir = temp.path().join("startup_backups");
+    let startup_file = temp.path().join("MyApp.lnk");
+    fs::write(&startup_file, b"SHORTCUT_BYTES").unwrap();
+
+    let entry = StartupEntry {
+        source: StartupSource::StartupFolderUser,
+        name: "MyApp.lnk".to_string(),
+        command: startup_file.to_string_lossy().to_string(),
+        executable_path: Some(startup_file.to_string_lossy().to_string()),
+        sha256: None,
+        signature_valid: Some(false),
+        signer: None,
+    };
+
+    let backup = save_startup_backup(&entry, &backup_dir).unwrap();
+    assert!(backup.backup_file.is_some());
+    assert_eq!(list_startup_backups(&backup_dir).len(), 1);
+
+    // Simulate removal, verify restore brings back the exact file and clears metadata.
+    fs::remove_file(&startup_file).unwrap();
+    assert!(!startup_file.exists());
+
+    // Refuse to overwrite if destination already exists.
+    fs::write(&startup_file, b"EXISTING").unwrap();
+    assert!(restore_startup_backup(&backup, &backup_dir).is_err());
+    assert_eq!(fs::read(&startup_file).unwrap(), b"EXISTING");
+
+    fs::remove_file(&startup_file).unwrap();
+    restore_startup_backup(&backup, &backup_dir).unwrap();
+    assert_eq!(fs::read(&startup_file).unwrap(), b"SHORTCUT_BYTES");
+    assert!(list_startup_backups(&backup_dir).is_empty());
 }
