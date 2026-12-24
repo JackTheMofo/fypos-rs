@@ -1,29 +1,935 @@
-//! Process response and freeze guard scaffold.
+//! Process inspection, strict whitelist safety gating, and freeze/firewall/quarantine responder.
 //!
-//! Safety rule: NEVER call `NtSuspendProcess` on any process listed in `specs/whitelist.toml`.
+//! # Safety Rules (CRITICAL)
+//! - NEVER call `NtSuspendProcess` on any process listed in `specs/whitelist.toml`
+//!   (`[kernel_processes]`, `[protected_processes]` in expected dirs, `[builtin_ignore]`,
+//!   `[[known_readers]]`, or trusted security/backup vendors).
+//! - NEVER call `NtSuspendProcess` on `fypos-daemon` itself (`pid == std::process::id()`).
+//! - Always fail safe: if process path, identity, or whitelist status cannot be verified safely,
+//!   do NOT suspend or terminate the process.
 
-use fypos_core::{LogStore, WhitelistSpec};
+use anyhow::{anyhow, bail, Context, Result};
+use fypos_core::{
+    now_utc_iso8601, sha256_file, EventAction, EventRecord, LogStore, PathContext, WhitelistSpec,
+    QUARANTINE_DIR,
+};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-/// Evaluates suspicious decoy hits and guards process freeze/quarantine actions.
-#[allow(dead_code)]
-pub struct Responder {
-    whitelist: WhitelistSpec,
-    log_store: LogStore,
-    freeze_on_hit: bool,
+#[cfg(windows)]
+use std::ffi::c_void;
+
+// ---------------------------------------------------------------------------
+// Native ntdll bindings (lightweight, no WDK crate required)
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *mut u16,
 }
 
-#[allow(dead_code)]
-impl Responder {
-    pub fn new(whitelist: WhitelistSpec, log_store: LogStore, freeze_on_hit: bool) -> Self {
-        Self {
-            whitelist,
-            log_store,
-            freeze_on_hit,
+#[cfg(windows)]
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtSuspendProcess(process_handle: *mut c_void) -> i32;
+    fn NtResumeProcess(process_handle: *mut c_void) -> i32;
+    fn NtQueryInformationProcess(
+        process_handle: *mut c_void,
+        process_information_class: u32,
+        process_information: *mut c_void,
+        process_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+
+// ---------------------------------------------------------------------------
+// Process metadata resolution
+// ---------------------------------------------------------------------------
+
+/// Resolved metadata for a process that triggered a decoy access event.
+#[derive(Debug, Clone, Default)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub process_name: String,
+    pub exe_path: Option<String>,
+    pub parent_pid: Option<u32>,
+    pub parent_name: Option<String>,
+    pub command_line: Option<String>,
+    /// Optional Authenticode signer name, when verified.
+    pub signer: Option<String>,
+}
+
+/// Resolve executable path, parent PID/name, and command line for a PID.
+#[cfg(windows)]
+pub fn resolve_process_info(pid: u32) -> ProcessInfo {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let mut info = ProcessInfo {
+        pid,
+        ..Default::default()
+    };
+
+    if pid == 0 || pid == 4 {
+        info.process_name = if pid == 0 {
+            "[System Process]".to_string()
+        } else {
+            "System".to_string()
+        };
+        return info;
+    }
+
+    // Resolve parent PID and process names via toolhelp snapshot.
+    let snapshot_map = snapshot_process_entries();
+    if let Some((name, ppid)) = snapshot_map.get(&pid) {
+        info.process_name = name.clone();
+        info.parent_pid = Some(*ppid);
+        if let Some((parent_name, _)) = snapshot_map.get(ppid) {
+            info.parent_name = Some(parent_name.clone());
         }
     }
 
-    /// Return true if the process name is protected and must never be suspended.
+    // Query full Win32 executable path and command line with minimal privileges.
+    let handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(h) => h,
+        Err(_) => return info,
+    };
+
+    let mut path_buf = vec![0u16; 1024];
+    let mut path_len = path_buf.len() as u32;
+    let queried = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(path_buf.as_mut_ptr()),
+            &mut path_len,
+        )
+    };
+    if queried.is_ok() && path_len > 0 {
+        let exe_path = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+        if info.process_name.is_empty() {
+            if let Some(base) = Path::new(&exe_path).file_name() {
+                info.process_name = base.to_string_lossy().to_string();
+            }
+        }
+        info.exe_path = Some(exe_path);
+    }
+
+    info.command_line = query_command_line(handle.0);
+
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    info
+}
+
+#[cfg(not(windows))]
+pub fn resolve_process_info(pid: u32) -> ProcessInfo {
+    ProcessInfo {
+        pid,
+        ..Default::default()
+    }
+}
+
+#[cfg(windows)]
+fn query_command_line(handle: *mut c_void) -> Option<String> {
+    let mut required = 0u32;
+    unsafe {
+        let _ = NtQueryInformationProcess(
+            handle,
+            PROCESS_COMMAND_LINE_INFORMATION,
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        );
+    }
+    // Fail safe against bogus or excessive buffer sizes.
+    if required < std::mem::size_of::<UnicodeString>() as u32 || required > 64 * 1024 {
+        return None;
+    }
+
+    let mut buf = vec![0u8; required as usize];
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle,
+            PROCESS_COMMAND_LINE_INFORMATION,
+            buf.as_mut_ptr() as *mut c_void,
+            required,
+            &mut required,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+
+    let us = unsafe { &*(buf.as_ptr() as *const UnicodeString) };
+    if us.buffer.is_null() || us.length == 0 {
+        return None;
+    }
+    let buf_start = buf.as_ptr() as usize;
+    let buf_end = buf_start + buf.len();
+    let str_start = us.buffer as usize;
+    let str_end = str_start.checked_add(us.length as usize)?;
+    if str_start < buf_start || str_end > buf_end || us.length % 2 != 0 {
+        return None;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(us.buffer, (us.length / 2) as usize) };
+    let cmd = String::from_utf16_lossy(slice);
+    if cmd.trim().is_empty() {
+        None
+    } else {
+        Some(cmd)
+    }
+}
+
+#[cfg(windows)]
+fn snapshot_process_entries() -> HashMap<u32, (String, u32)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut map = HashMap::new();
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return map;
+    };
+
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            map.insert(entry.th32ProcessID, (name, entry.th32ParentProcessID));
+
+            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    map
+}
+
+// ---------------------------------------------------------------------------
+// Whitelist & safety gating (pure, deterministic, unit-testable)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SafetyDecision {
+    /// Explicitly protected or whitelisted — MUST NOT suspend or terminate.
+    Allow { reason: String },
+    /// Identity/path could not be verified safely — fail safe and skip suspension.
+    FailSafeSkip { reason: String },
+    /// Verified non-whitelisted executable eligible for freeze/response.
+    Actionable,
+}
+
+/// Evaluate whether a process may be frozen, strictly honoring `specs/whitelist.toml`.
+pub fn evaluate_process_safety(
+    pid: u32,
+    self_pid: u32,
+    process_name: &str,
+    exe_path: Option<&str>,
+    signer: Option<&str>,
+    whitelist: &WhitelistSpec,
+    ctx: &PathContext,
+) -> SafetyDecision {
+    // 1. Kernel pseudo-PIDs and self-protection.
+    if pid == 0 || pid == 4 {
+        return SafetyDecision::Allow {
+            reason: "kernel pseudo-process PID".to_string(),
+        };
+    }
+    if pid == self_pid {
+        return SafetyDecision::Allow {
+            reason: "self process (fypos-daemon)".to_string(),
+        };
+    }
+
+    // 2. Kernel process names (no executable on disk).
+    if whitelist
+        .kernel_processes
+        .names
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(process_name))
+    {
+        return SafetyDecision::Allow {
+            reason: format!("kernel process '{process_name}'"),
+        };
+    }
+
+    // 3. Fail safe if we cannot verify the process executable path.
+    let Some(raw_path) = exe_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return SafetyDecision::FailSafeSkip {
+            reason: "executable path unavailable".to_string(),
+        };
+    };
+    let norm_path = normalize_cmp_path(raw_path);
+    let base_name = if !process_name.trim().is_empty() {
+        process_name.to_ascii_lowercase()
+    } else {
+        Path::new(raw_path)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+
+    if base_name.is_empty() {
+        return SafetyDecision::FailSafeSkip {
+            reason: "process image name unavailable".to_string(),
+        };
+    }
+
+    // 4. Re-check kernel process names using the resolved image base name.
+    if whitelist
+        .kernel_processes
+        .names
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(&base_name))
+    {
+        return SafetyDecision::Allow {
+            reason: format!("kernel process '{base_name}'"),
+        };
+    }
+
+    let sysroot = ctx
+        .get_var("SystemRoot")
+        .unwrap_or(r"C:\Windows")
+        .to_string();
+    let sysroot_cmp = ensure_trailing_slash(&normalize_cmp_path(&sysroot));
+    let sys32_cmp = format!("{sysroot_cmp}system32\\");
+    let syswow64_cmp = format!("{sysroot_cmp}syswow64\\");
+
+    // 5. Protected processes in their expected directories.
+    if whitelist
+        .protected_processes
+        .system32
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(&base_name))
+        && (norm_path.starts_with(&sys32_cmp) || norm_path.starts_with(&syswow64_cmp))
+    {
+        return SafetyDecision::Allow {
+            reason: format!("protected System32 process '{base_name}'"),
+        };
+    }
+
+    if whitelist
+        .protected_processes
+        .windows_dir
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(&base_name))
+        && is_direct_child(&norm_path, &sysroot_cmp)
+    {
+        return SafetyDecision::Allow {
+            reason: format!("protected Windows directory process '{base_name}'"),
+        };
+    }
+
+    let defender_roots: Vec<String> = whitelist
+        .protected_processes
+        .defender_roots
+        .iter()
+        .map(|r| ensure_trailing_slash(&normalize_cmp_path(&ctx.expand_env(r))))
+        .collect();
+
+    if defender_roots.iter().any(|root| norm_path.starts_with(root)) {
+        return SafetyDecision::Allow {
+            reason: format!("process inside protected Defender root '{raw_path}'"),
+        };
+    }
+
+    // 6. Built-in ignore full-path wildcard patterns (e.g. Defender / SearchIndexer).
+    for pattern in &whitelist.builtin_ignore.paths {
+        let expanded = normalize_cmp_path(&ctx.expand_env(pattern));
+        if wildcard_path_match(&expanded, &norm_path) {
+            return SafetyDecision::Allow {
+                reason: format!("matched builtin_ignore pattern '{pattern}'"),
+            };
+        }
+    }
+
+    // 7. Verified backup / security vendor signer names.
+    if let Some(s) = signer {
+        if whitelist.is_trusted_vendor_signer(s) {
+            return SafetyDecision::Allow {
+                reason: format!("trusted security/backup vendor signer '{s}'"),
+            };
+        }
+    }
+
+    // 8. Known signed readers located under trusted install directories.
+    let pf_cmp = ctx
+        .get_var("ProgramFiles")
+        .map(|p| ensure_trailing_slash(&normalize_cmp_path(p)));
+    let pf86_cmp = ctx
+        .get_var("ProgramFiles(x86)")
+        .map(|p| ensure_trailing_slash(&normalize_cmp_path(p)));
+
+    for reader in &whitelist.known_readers {
+        if !reader.exes.iter().any(|e| e.eq_ignore_ascii_case(&base_name)) {
+            continue;
+        }
+        let in_system = norm_path.starts_with(&sysroot_cmp);
+        let in_pf = pf_cmp.as_deref().is_some_and(|p| norm_path.starts_with(p));
+        let in_pf86 = pf86_cmp.as_deref().is_some_and(|p| norm_path.starts_with(p));
+        let in_user_dir = reader.user_dirs.iter().any(|d| {
+            let needle = normalize_cmp_path(d);
+            norm_path.contains(&needle)
+        });
+        if in_system || in_pf || in_pf86 || in_user_dir {
+            return SafetyDecision::Allow {
+                reason: format!("known reader '{}' ({})", reader.name, reader.kind),
+            };
+        }
+    }
+
+    SafetyDecision::Actionable
+}
+
+fn normalize_cmp_path(path: &str) -> String {
+    path.replace('/', "\\").to_ascii_lowercase()
+}
+
+fn ensure_trailing_slash(s: &str) -> String {
+    if s.ends_with('\\') {
+        s.to_string()
+    } else {
+        format!("{s}\\")
+    }
+}
+
+fn is_direct_child(path: &str, dir_with_slash: &str) -> bool {
+    path.strip_prefix(dir_with_slash)
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains('\\'))
+}
+
+fn wildcard_path_match(pattern: &str, text: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == text;
+    }
+    let mut pos = 0usize;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 0 {
+            if !text.starts_with(part) {
+                return false;
+            }
+            pos = part.len();
+        } else if i == parts.len() - 1 {
+            return text[pos..].ends_with(part);
+        } else if let Some(found) = text[pos..].find(part) {
+            pos += found + part.len();
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Process control, firewall, and quarantine helpers
+// ---------------------------------------------------------------------------
+
+/// Suspend a process via `NtSuspendProcess`. Caller must enforce whitelist gating first.
+#[cfg(windows)]
+pub fn suspend_process(pid: u32) -> Result<()> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+
+    if pid == 0 || pid == 4 || pid == std::process::id() {
+        bail!("refusing to suspend protected PID {pid}");
+    }
+
+    let handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, false, pid) }
+        .with_context(|| format!("OpenProcess(PROCESS_SUSPEND_RESUME) failed for PID {pid}"))?;
+    let status = unsafe { NtSuspendProcess(handle.0) };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+
+    if status < 0 {
+        bail!("NtSuspendProcess failed for PID {pid} with NTSTATUS 0x{status:08X}");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn suspend_process(pid: u32) -> Result<()> {
+    bail!("NtSuspendProcess is only supported on Windows (pid={pid})")
+}
+
+/// Resume a previously suspended process via `NtResumeProcess` (used by `fypos-ui`).
+#[cfg(windows)]
+#[allow(dead_code)]
+pub fn resume_process(pid: u32) -> Result<()> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+
+    if pid == 0 || pid == 4 {
+        bail!("refusing to resume kernel PID {pid}");
+    }
+
+    let handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, false, pid) }
+        .with_context(|| format!("OpenProcess(PROCESS_SUSPEND_RESUME) failed for PID {pid}"))?;
+    let status = unsafe { NtResumeProcess(handle.0) };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+
+    if status < 0 {
+        bail!("NtResumeProcess failed for PID {pid} with NTSTATUS 0x{status:08X}");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn resume_process(pid: u32) -> Result<()> {
+    bail!("NtResumeProcess is only supported on Windows (pid={pid})")
+}
+
+/// Add an outbound Windows Firewall block rule for the given executable path via `netsh`.
+pub fn block_executable_outbound(exe_path: &str) -> Result<()> {
+    let exe_name = Path::new(exe_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "unknown.exe".to_string());
+    let rule_name = format!("FYPOS Block {exe_name}");
+
+    let status = Command::new("netsh")
+        .args([
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            &format!("name={rule_name}"),
+            "dir=out",
+            "action=block",
+            &format!("program={exe_path}"),
+            "enable=yes",
+        ])
+        .status()
+        .with_context(|| format!("failed to invoke netsh for {exe_path}"))?;
+
+    if !status.success() {
+        bail!("netsh exited with status {status} while blocking {exe_path}");
+    }
+    Ok(())
+}
+
+/// Terminate an offending process and move its executable to `quarantine_dir` with `.quarantined`.
+#[allow(dead_code)]
+pub fn terminate_and_quarantine(
+    pid: u32,
+    exe_path: &Path,
+    quarantine_dir: &Path,
+    decoy_touched: &str,
+    log_store: &LogStore,
+) -> Result<PathBuf> {
+    if pid == 0 || pid == 4 || pid == std::process::id() {
+        bail!("refusing to terminate protected PID {pid}");
+    }
+
+    terminate_process_raw(pid)?;
+
+    fs::create_dir_all(quarantine_dir)
+        .with_context(|| format!("failed to create quarantine dir {}", quarantine_dir.display()))?;
+
+    let hash = sha256_file(exe_path).ok();
+    let prefix = hash
+        .as_deref()
+        .map(|h| &h[..12.min(h.len())])
+        .unwrap_or("unknown");
+    let file_name = exe_path
+        .file_name()
+        .ok_or_else(|| anyhow!("invalid executable path: {}", exe_path.display()))?
+        .to_string_lossy();
+    let dest = quarantine_dir.join(format!("{prefix}_{file_name}.quarantined"));
+
+    // Try atomic rename first; fall back to copy + remove across volumes.
+    if fs::rename(exe_path, &dest).is_err() {
+        fs::copy(exe_path, &dest).with_context(|| {
+            format!(
+                "failed to copy {} to quarantine {}",
+                exe_path.display(),
+                dest.display()
+            )
+        })?;
+        fs::remove_file(exe_path)
+            .with_context(|| format!("failed to remove original {}", exe_path.display()))?;
+    }
+
+    let record = EventRecord {
+        timestamp: now_utc_iso8601(),
+        file_path: exe_path.to_string_lossy().to_string(),
+        sha256: hash,
+        parent_process: None,
+        command_line: None,
+        decoy_touched: decoy_touched.to_string(),
+        action: EventAction::Quarantined,
+        pid,
+        process_name: file_name.to_string(),
+    };
+    let _ = log_store.append(&record);
+
+    Ok(dest)
+}
+
+#[cfg(windows)]
+fn terminate_process_raw(pid: u32) -> Result<()> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) }
+        .with_context(|| format!("OpenProcess(PROCESS_TERMINATE) failed for PID {pid}"))?;
+    let res = unsafe { TerminateProcess(handle, 1) };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    res.with_context(|| format!("TerminateProcess failed for PID {pid}"))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn terminate_process_raw(pid: u32) -> Result<()> {
+    bail!("TerminateProcess is only supported on Windows (pid={pid})")
+}
+
+// ---------------------------------------------------------------------------
+// Responder orchestrator
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HitOutcome {
+    AllowedWhitelisted { reason: String },
+    SkippedFailSafe { reason: String },
+    LoggedOnly,
+    Frozen { firewall_blocked: bool },
+}
+
+/// Evaluates suspicious decoy hits and guards process freeze/firewall/quarantine actions.
+pub struct Responder {
+    whitelist: WhitelistSpec,
+    path_ctx: PathContext,
+    log_store: LogStore,
+    freeze_on_hit: bool,
+    apply_firewall: bool,
+}
+
+impl Responder {
+    pub fn new(
+        whitelist: WhitelistSpec,
+        path_ctx: PathContext,
+        log_store: LogStore,
+        freeze_on_hit: bool,
+    ) -> Self {
+        Self {
+            whitelist,
+            path_ctx,
+            log_store,
+            freeze_on_hit,
+            apply_firewall: true,
+        }
+    }
+
+    /// Control whether `netsh advfirewall` rules are added (disabled during `--test-fire`).
+    pub fn with_firewall_rules(mut self, enabled: bool) -> Self {
+        self.apply_firewall = enabled;
+        self
+    }
+
+    /// Conservative name check used before any freeze/suspend action.
+    #[allow(dead_code)]
     pub fn is_protected(&self, process_name: &str) -> bool {
         self.whitelist.is_protected_name(process_name)
+    }
+
+    /// Evaluate safety rules for a resolved process without executing any side effects.
+    pub fn evaluate(&self, info: &ProcessInfo) -> SafetyDecision {
+        evaluate_process_safety(
+            info.pid,
+            std::process::id(),
+            &info.process_name,
+            info.exe_path.as_deref(),
+            info.signer.as_deref(),
+            &self.whitelist,
+            &self.path_ctx,
+        )
+    }
+
+    /// Handle a decoy file-access event end-to-end: whitelist gate -> freeze -> firewall -> log.
+    pub fn handle_decoy_hit(&self, info: &ProcessInfo, decoy_touched: &str) -> Result<HitOutcome> {
+        let decision = self.evaluate(info);
+        let file_path = info
+            .exe_path
+            .clone()
+            .unwrap_or_else(|| info.process_name.clone());
+        let parent_process = match (&info.parent_name, info.parent_pid) {
+            (Some(name), Some(ppid)) => Some(format!("{name} (pid={ppid})")),
+            (Some(name), None) => Some(name.clone()),
+            (None, Some(ppid)) => Some(format!("pid={ppid}")),
+            (None, None) => None,
+        };
+
+        match decision {
+            SafetyDecision::Allow { reason } => {
+                tracing::debug!(pid = info.pid, proc = %info.process_name, %reason, "allowed whitelisted process");
+                Ok(HitOutcome::AllowedWhitelisted { reason })
+            }
+            SafetyDecision::FailSafeSkip { reason } => {
+                tracing::warn!(pid = info.pid, proc = %info.process_name, %reason, "fail-safe skip");
+                let record = EventRecord {
+                    timestamp: now_utc_iso8601(),
+                    file_path,
+                    sha256: None,
+                    parent_process,
+                    command_line: info.command_line.clone(),
+                    decoy_touched: decoy_touched.to_string(),
+                    action: EventAction::Logged,
+                    pid: info.pid,
+                    process_name: info.process_name.clone(),
+                };
+                let _ = self.log_store.append(&record);
+                Ok(HitOutcome::SkippedFailSafe { reason })
+            }
+            SafetyDecision::Actionable => {
+                let exe_path = info
+                    .exe_path
+                    .as_deref()
+                    .ok_or_else(|| anyhow!("missing exe_path for actionable PID {}", info.pid))?;
+                let sha256 = sha256_file(exe_path).ok();
+
+                if !self.freeze_on_hit {
+                    let record = EventRecord {
+                        timestamp: now_utc_iso8601(),
+                        file_path,
+                        sha256,
+                        parent_process,
+                        command_line: info.command_line.clone(),
+                        decoy_touched: decoy_touched.to_string(),
+                        action: EventAction::Logged,
+                        pid: info.pid,
+                        process_name: info.process_name.clone(),
+                    };
+                    self.log_store.append(&record)?;
+                    return Ok(HitOutcome::LoggedOnly);
+                }
+
+                // 1. Freeze immediately via NtSuspendProcess.
+                suspend_process(info.pid)?;
+
+                // 2. Add outbound Windows Firewall block rule.
+                let firewall_blocked = if self.apply_firewall {
+                    match block_executable_outbound(exe_path) {
+                        Ok(()) => true,
+                        Err(err) => {
+                            tracing::warn!(%err, exe = exe_path, "failed to add firewall block rule");
+                            false
+                        }
+                    }
+                } else {
+                    false
+                };
+
+                // 3. Log the incident to C:\ProgramData\FYPOS\events.jsonl.
+                let record = EventRecord {
+                    timestamp: now_utc_iso8601(),
+                    file_path,
+                    sha256,
+                    parent_process,
+                    command_line: info.command_line.clone(),
+                    decoy_touched: decoy_touched.to_string(),
+                    action: EventAction::Frozen,
+                    pid: info.pid,
+                    process_name: info.process_name.clone(),
+                };
+                self.log_store.append(&record)?;
+
+                Ok(HitOutcome::Frozen { firewall_blocked })
+            }
+        }
+    }
+
+    /// Convenience wrapper around [`terminate_and_quarantine`] using the default quarantine dir.
+    #[allow(dead_code)]
+    pub fn quarantine(
+        &self,
+        pid: u32,
+        exe_path: &Path,
+        decoy_touched: &str,
+    ) -> Result<PathBuf> {
+        terminate_and_quarantine(
+            pid,
+            exe_path,
+            Path::new(QUARANTINE_DIR),
+            decoy_touched,
+            &self.log_store,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_real_whitelist() -> WhitelistSpec {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("specs")
+            .join("whitelist.toml");
+        WhitelistSpec::load(path).expect("load specs/whitelist.toml")
+    }
+
+    fn windows_ctx() -> PathContext {
+        PathContext::with_env([
+            ("SystemRoot", r"C:\Windows"),
+            ("ProgramFiles", r"C:\Program Files"),
+            ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            ("ProgramData", r"C:\ProgramData"),
+            ("USERPROFILE", r"C:\Users\Alice"),
+            ("LOCALAPPDATA", r"C:\Users\Alice\AppData\Local"),
+        ])
+    }
+
+    #[test]
+    fn never_suspends_self_or_kernel_pids() {
+        let wl = load_real_whitelist();
+        let ctx = windows_ctx();
+        let me = std::process::id();
+
+        assert!(matches!(
+            evaluate_process_safety(0, me, "[System Process]", None, None, &wl, &ctx),
+            SafetyDecision::Allow { .. }
+        ));
+        assert!(matches!(
+            evaluate_process_safety(4, me, "System", None, None, &wl, &ctx),
+            SafetyDecision::Allow { .. }
+        ));
+        assert!(matches!(
+            evaluate_process_safety(
+                me,
+                me,
+                "fypos-daemon.exe",
+                Some(r"C:\Temp\fypos-daemon.exe"),
+                None,
+                &wl,
+                &ctx
+            ),
+            SafetyDecision::Allow { .. }
+        ));
+    }
+
+    #[test]
+    fn allows_protected_system_defender_and_builtin_ignore() {
+        let wl = load_real_whitelist();
+        let ctx = windows_ctx();
+        let me = 99999;
+
+        let allowed_cases = [
+            ("lsass.exe", r"C:\Windows\System32\lsass.exe"),
+            ("svchost.exe", r"C:\Windows\System32\svchost.exe"),
+            ("explorer.exe", r"C:\Windows\explorer.exe"),
+            (
+                "MsMpEng.exe",
+                r"C:\ProgramData\Microsoft\Windows Defender\Platform\4.18.24090\MsMpEng.exe",
+            ),
+            (
+                "SearchProtocolHost.exe",
+                r"C:\Windows\System32\SearchProtocolHost.exe",
+            ),
+            ("chrome.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+        ];
+
+        for (name, path) in allowed_cases {
+            let decision = evaluate_process_safety(1234, me, name, Some(path), None, &wl, &ctx);
+            assert!(
+                matches!(decision, SafetyDecision::Allow { .. }),
+                "expected Allow for {name} at {path}, got {decision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_trusted_security_vendor_signer() {
+        let wl = load_real_whitelist();
+        let ctx = windows_ctx();
+        let decision = evaluate_process_safety(
+            2345,
+            99999,
+            "ekrn.exe",
+            Some(r"C:\Custom\ESET\ekrn.exe"),
+            Some("ESET, spol. s r.o."),
+            &wl,
+            &ctx,
+        );
+        assert!(matches!(decision, SafetyDecision::Allow { .. }));
+    }
+
+    #[test]
+    fn fails_safe_when_exe_path_missing() {
+        let wl = load_real_whitelist();
+        let ctx = windows_ctx();
+        let decision = evaluate_process_safety(3456, 99999, "unknown.exe", None, None, &wl, &ctx);
+        assert!(matches!(decision, SafetyDecision::FailSafeSkip { .. }));
+    }
+
+    #[test]
+    fn marks_unknown_temp_executable_as_actionable() {
+        let wl = load_real_whitelist();
+        let ctx = windows_ctx();
+        let decision = evaluate_process_safety(
+            4567,
+            99999,
+            "stealer.exe",
+            Some(r"C:\Users\Alice\AppData\Local\Temp\stealer.exe"),
+            None,
+            &wl,
+            &ctx,
+        );
+        assert_eq!(decision, SafetyDecision::Actionable);
+    }
+
+    #[test]
+    fn impersonated_system_name_in_temp_is_not_whitelisted() {
+        let wl = load_real_whitelist();
+        let ctx = windows_ctx();
+        let decision = evaluate_process_safety(
+            5678,
+            99999,
+            "svchost.exe",
+            Some(r"C:\Users\Alice\AppData\Local\Temp\svchost.exe"),
+            None,
+            &wl,
+            &ctx,
+        );
+        assert_eq!(decision, SafetyDecision::Actionable);
     }
 }
