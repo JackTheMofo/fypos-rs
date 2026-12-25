@@ -141,7 +141,7 @@ impl SettingsTab {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("Test Fire (Self-Check)").strong());
                         if self.test_fire_rx.is_some() {
-                            badge(ui, "running…", NEUTRAL_FG, NEUTRAL_BG);
+                            badge(ui, "running...", NEUTRAL_FG, NEUTRAL_BG);
                         } else if !self.test_fire_steps.is_empty() {
                             let all_ok = self.test_fire_steps.iter().all(|s| s.passed);
                             if all_ok {
@@ -154,7 +154,7 @@ impl SettingsTab {
                     ui.add_space(4.0_f32);
                     ui.label(
                         RichText::new(
-                            "Note: Test Fire exercises the whitelist gate, suspension, logging, and resume pipeline directly — it bypasses live ETW file monitoring.",
+                            "Note: Test Fire exercises the whitelist gate, suspension, logging, and resume pipeline directly - it bypasses live ETW file monitoring.",
                         )
                         .color(WARN_FG),
                     );
@@ -190,6 +190,46 @@ impl SettingsTab {
                         .show(ui, |ui| {
                             ui.label(RichText::new(raw).monospace().color(TEXT_MUTED));
                         });
+                    }
+                });
+
+                ui.add_space(8.0_f32);
+
+                // Allowed programs card ("Always allow" list keyed by path + SHA-256).
+                card_frame().show(ui, |ui| {
+                    ui.label(RichText::new("Allowed programs").strong());
+                    ui.add_space(4.0_f32);
+                    ui.label(
+                        RichText::new(
+                            "Matched by path and SHA-256. If a program updates or its file changes, you will need to allow it again.",
+                        )
+                        .color(TEXT_MUTED),
+                    );
+                    ui.add_space(6.0_f32);
+                    if config.allowed_programs.is_empty() {
+                        ui.label(RichText::new("No allowed programs yet.").color(TEXT_MUTED));
+                    } else {
+                        let mut remove_path: Option<String> = None;
+                        for prog in &config.allowed_programs {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&prog.path).monospace());
+                                let short_hash = &prog.sha256[..12.min(prog.sha256.len())];
+                                ui.label(
+                                    RichText::new(format!("sha256:{short_hash}"))
+                                        .color(TEXT_MUTED)
+                                        .monospace(),
+                                );
+                                if ui.button("Remove").clicked() {
+                                    remove_path = Some(prog.path.clone());
+                                }
+                            });
+                            ui.separator();
+                        }
+                        if let Some(p) = remove_path {
+                            config.remove_allowed_program(&p);
+                            *save_config = true;
+                            self.status_message = Some(format!("Removed '{p}' from Allowed programs."));
+                        }
                     }
                 });
 
@@ -246,7 +286,7 @@ impl SettingsTab {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new("fypos-daemon.exe:").color(TEXT_MUTED));
                                 ui.text_edit_singleline(&mut self.daemon_exe_path);
-                                if ui.button("Browse…").clicked() {
+                                if ui.button("Browse...").clicked() {
                                     if let Some(p) = rfd::FileDialog::new()
                                         .add_filter("Executable", &["exe"])
                                         .pick_file()

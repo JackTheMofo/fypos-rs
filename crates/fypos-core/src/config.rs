@@ -154,6 +154,56 @@ pub fn resolve_spec_path(filename: &str) -> Result<PathBuf> {
     )
 }
 
+/// A program explicitly trusted by the user under "Always allow".
+///
+/// Matched by BOTH normalized executable path and lowercase hex SHA-256 hash so
+/// a changed, updated, or replaced executable is NOT silently trusted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowedProgram {
+    pub path: String,
+    pub sha256: String,
+}
+
+/// Result of checking whether an executable matches `Config::allowed_programs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllowCheck {
+    /// Both normalized path and SHA-256 digest matched.
+    Allowed,
+    /// Path matched, but the file hash changed (e.g. updated or replaced).
+    HashChanged { expected: String, actual: String },
+    /// Path is not present in `allowed_programs`.
+    NotListed,
+}
+
+/// Normalize a Windows executable path for case-insensitive comparison.
+pub fn normalize_exe_path(path: &str) -> String {
+    path.trim().replace('/', "\\").to_ascii_lowercase()
+}
+
+/// Check an executable path and its SHA-256 digest against `allowed_programs`.
+pub fn check_allowed_program(
+    exe_path: &str,
+    actual_sha256: Option<&str>,
+    allowed: &[AllowedProgram],
+) -> AllowCheck {
+    let target = normalize_exe_path(exe_path);
+    let Some(entry) = allowed
+        .iter()
+        .find(|p| normalize_exe_path(&p.path) == target)
+    else {
+        return AllowCheck::NotListed;
+    };
+    let expected = entry.sha256.trim().to_ascii_lowercase();
+    match actual_sha256.map(|h| h.trim().to_ascii_lowercase()) {
+        Some(actual) if !expected.is_empty() && actual == expected => AllowCheck::Allowed,
+        Some(actual) => AllowCheck::HashChanged { expected, actual },
+        None => AllowCheck::HashChanged {
+            expected,
+            actual: "unavailable".to_string(),
+        },
+    }
+}
+
 /// Top-level FYPOS configuration persisted to `C:\ProgramData\FYPOS\config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -168,13 +218,17 @@ pub struct Config {
     pub auto_update_enabled: bool,
     /// Enabled decoy IDs from `specs/decoys.toml`. Empty means use spec defaults.
     pub enabled_decoys: Vec<String>,
-    /// Executable paths explicitly trusted by the user from the History tab.
+    /// Legacy path-only field kept for backwards-compatible TOML loading (no longer grants trust).
     #[serde(default)]
     pub trusted_paths: Vec<String>,
     /// Optional manual path overrides configured in the UI (`decoy_id -> root_or_file_path`).
     /// Must remain after scalar/array fields for TOML serialization compatibility.
     #[serde(default)]
     pub custom_decoy_paths: BTreeMap<String, String>,
+    /// Programs explicitly trusted under "Always allow" (matched by path AND SHA-256).
+    /// Must remain after scalar/array fields as a TOML array of tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_programs: Vec<AllowedProgram>,
 }
 
 impl Default for Config {
@@ -185,13 +239,39 @@ impl Default for Config {
             notifications_enabled: true,
             auto_update_enabled: false,
             enabled_decoys: Vec::new(),
-            custom_decoy_paths: BTreeMap::new(),
             trusted_paths: Vec::new(),
+            custom_decoy_paths: BTreeMap::new(),
+            allowed_programs: Vec::new(),
         }
     }
 }
 
 impl Config {
+    /// Add or update an "Always allow" entry keyed by normalized path + exact SHA-256.
+    pub fn allow_program(&mut self, path: impl Into<String>, sha256: impl Into<String>) {
+        let path = path.into();
+        let sha256 = sha256.into().trim().to_ascii_lowercase();
+        let target = normalize_exe_path(&path);
+        if let Some(existing) = self
+            .allowed_programs
+            .iter_mut()
+            .find(|p| normalize_exe_path(&p.path) == target)
+        {
+            existing.path = path;
+            existing.sha256 = sha256;
+        } else {
+            self.allowed_programs.push(AllowedProgram { path, sha256 });
+        }
+    }
+
+    /// Remove an "Always allow" entry by path (case-insensitive). Returns true if removed.
+    pub fn remove_allowed_program(&mut self, path: &str) -> bool {
+        let target = normalize_exe_path(path);
+        let before = self.allowed_programs.len();
+        self.allowed_programs
+            .retain(|p| normalize_exe_path(&p.path) != target);
+        self.allowed_programs.len() < before
+    }
     /// Ensure `C:\ProgramData\FYPOS\` and its `quarantine\` subdirectory exist.
     pub fn ensure_data_dirs() -> Result<()> {
         fs::create_dir_all(DATA_DIR)
