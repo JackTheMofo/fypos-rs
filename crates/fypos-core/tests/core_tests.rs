@@ -1,6 +1,7 @@
 use fypos_core::{
     assess_suspicious_entry, classify_protection_state, diff_baselines, extract_executable_path,
-    list_startup_backups, now_utc_iso8601, restore_startup_backup, save_startup_backup, sha256_hex,
+    format_unix_local, list_startup_backups, now_utc_iso8601, parse_utc_iso8601,
+    restore_startup_backup, save_startup_backup, sha256_hex, unresolved_frozen_incidents,
     verify_authenticode, Config, DaemonStatus, DecoyManager, DecoyManifest, DecoySpec, EventAction,
     EventRecord, LogStore, PathContext, PlantFileOutcome, ProtectionState, RemoveOutcome,
     StartupBaseline, StartupDiff, StartupEntry, StartupSource, VerifyOutcome, WhitelistSpec,
@@ -239,7 +240,7 @@ fn decoy_manager_detects_plants_verifies_and_safely_removes() {
 fn config_and_events_jsonl_round_trip() {
     let temp = TempDir::new().unwrap();
 
-    // Config save/load round-trip.
+    // Config save/load round-trip (empty and populated allowed_programs + custom_decoy_paths).
     let cfg_path = temp.path().join("config.toml");
     let cfg = Config {
         monitoring_enabled: false,
@@ -249,10 +250,20 @@ fn config_and_events_jsonl_round_trip() {
         enabled_decoys: vec!["brave".to_string(), "steam".to_string()],
         custom_decoy_paths: Default::default(),
         trusted_paths: Default::default(),
+        allowed_programs: Default::default(),
     };
     cfg.save(&cfg_path).unwrap();
     let loaded_cfg = Config::load(&cfg_path).unwrap();
     assert_eq!(loaded_cfg, cfg);
+
+    let mut populated_cfg = cfg.clone();
+    populated_cfg
+        .custom_decoy_paths
+        .insert("brave".to_string(), r"D:\Custom\Brave".to_string());
+    populated_cfg.allow_program(r"C:\Tools\reader.exe", "ab".repeat(32));
+    populated_cfg.save(&cfg_path).unwrap();
+    let loaded_populated = Config::load(&cfg_path).unwrap();
+    assert_eq!(loaded_populated, populated_cfg);
 
     // Events JSONL append-only round-trip.
     let log_path = temp.path().join("events.jsonl");
@@ -269,6 +280,7 @@ fn config_and_events_jsonl_round_trip() {
         decoy_touched: "brave".to_string(),
         action: EventAction::Frozen,
         pid: 4242,
+        process_start_time: Some(133_800_000_000_000_000),
         process_name: "stealer.exe".to_string(),
     };
     let e2 = EventRecord {
@@ -280,6 +292,7 @@ fn config_and_events_jsonl_round_trip() {
         decoy_touched: "home-passwords".to_string(),
         action: EventAction::AllowedWhitelisted,
         pid: 1337,
+        process_start_time: None,
         process_name: "SearchProtocolHost.exe".to_string(),
     };
 
@@ -565,4 +578,46 @@ fn startup_backup_save_list_and_restore_folder_file() {
     restore_startup_backup(&backup, &backup_dir).unwrap();
     assert_eq!(fs::read(&startup_file).unwrap(), b"SHORTCUT_BYTES");
     assert!(list_startup_backups(&backup_dir).is_empty());
+}
+
+#[test]
+fn unresolved_incidents_and_local_time_formatting() {
+    let make = |pid: u32, start: Option<u64>, path: &str, action: EventAction| EventRecord {
+        timestamp: "2026-12-25T11:58:00Z".to_string(),
+        file_path: path.to_string(),
+        sha256: None,
+        parent_process: None,
+        command_line: None,
+        decoy_touched: "home-passwords".to_string(),
+        action,
+        pid,
+        process_start_time: start,
+        process_name: "reader.exe".to_string(),
+    };
+
+    let events = vec![
+        make(100, Some(1000), r"C:\Temp\reader.exe", EventAction::Frozen),
+        make(100, Some(1000), r"C:\Temp\reader.exe", EventAction::Resumed),
+        make(200, Some(2000), r"C:\Temp\reader.exe", EventAction::Frozen),
+        make(
+            200,
+            Some(2000),
+            r"C:\Temp\reader.exe",
+            EventAction::Quarantined,
+        ),
+        // Reused PID 100 with a different start time stays unresolved!
+        make(100, Some(9999), r"C:\Temp\reader.exe", EventAction::Frozen),
+    ];
+
+    let held = unresolved_frozen_incidents(&events);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].process_start_time, Some(9999));
+
+    // UTC -> IST (+05:30) and negative offset (-08:00).
+    let secs = parse_utc_iso8601("2026-12-25T11:58:00Z").unwrap();
+    assert_eq!(
+        format_unix_local(secs, 5 * 3600 + 30 * 60),
+        "2026-12-25 17:28:00"
+    );
+    assert_eq!(format_unix_local(secs, -8 * 3600), "2026-12-25 03:58:00");
 }

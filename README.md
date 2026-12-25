@@ -1,14 +1,11 @@
 # FYPOS
 
-FYPOS is a lightweight Windows infostealer decoy and process freezer built in Rust. It plants realistic bait files in common credential and application locations, watches them in real time through Windows ETW monitoring, and immediately suspends suspicious processes before data can be exfiltrated.
+Windows-only infostealer decoy and process freezer built in pure Rust (`fypos-core`, `fypos-daemon`, `fypos-ui`).
 
-## Features
+## Notice on Icons & Trademarks
 
-* **Automated Decoy Management:** Plants and verifies bait files driven by declarative TOML specs (`specs/decoys.toml`).
-* **Real Time ETW Monitoring:** Watches decoy paths in real time via `ferrisetw` with minimal overhead.
-* **Whitelist Gating & Authenticode Verification:** Protects system binaries and trusted security vendors via `specs/whitelist.toml` and Win32 publisher signature checks.
-* **Instant Response Pipeline:** Freezes offending processes via `NtSuspendProcess`, blocks outbound traffic with Windows Firewall, and logs full context to `C:\ProgramData\FYPOS\events.jsonl`.
-* **Quarantine & Recovery:** Stores quarantined executables with restore and permanent delete controls, plus native Windows toast notifications.
-* **Startup Persistence Scanner:** Diffs Registry Run keys, startup folders, and scheduled tasks against a saved baseline to flag suspicious additions.
-* **Minimal Pitch Black UI:** Four tab configuration interface built with `egui`/`eframe` (**Decoys**, **History & Quarantine**, **Startup**, and **Settings**).
-* **Safe Testing & Releases:** Includes a built in `--test-fire` smoke test mode, GitHub Releases update checking, portable binaries, and Inno Setup packaging.
+Product names and logos are trademarks of their owners, used only for identification; FYPOS is not affiliated with them.
+
+Third-party icon assets bundled in `crates/fypos-ui/assets/icons/`:
+- Outline icons from [`@tabler/icons`](https://github.com/tabler/tabler-icons) v3.62.0 (MIT License — see `TABLER-LICENSE`).
+- Brave icon (`brave.svg`) from [`simple-icons`](https://github.com/simple-icons/simple-icons) v16.41.0 (CC0 1.0 — see `SIMPLE-ICONS-LICENSE.md`).

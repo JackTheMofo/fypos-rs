@@ -9,6 +9,7 @@ use fypos_core::{
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
+use crate::icons::IconCache;
 use crate::theme::{
     badge, card_frame, display_name_for_decoy, toggle_switch, ACCENT, BAD_BG, BAD_FG, BORDER,
     NEUTRAL_BG, NEUTRAL_FG, OK_BG, OK_FG, SURFACE, TEXT_MUTED, WARN_BG, WARN_FG,
@@ -102,6 +103,14 @@ impl DecoysTab {
         };
         this.refresh(config);
         this
+    }
+
+    pub fn set_show_uninstalled(&mut self, show: bool) {
+        self.show_uninstalled = show;
+    }
+
+    pub fn set_search(&mut self, query: String) {
+        self.search = query;
     }
 
     pub fn refresh(&mut self, config: &Config) {
@@ -309,7 +318,13 @@ impl DecoysTab {
         self.refresh(config);
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, config: &mut Config, save_config: &mut bool) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        config: &mut Config,
+        icons: &mut IconCache,
+        save_config: &mut bool,
+    ) {
         if let Some(err) = &self.spec_load_error {
             card_frame().show(ui, |ui| {
                 ui.label(
@@ -331,7 +346,7 @@ impl DecoysTab {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .desired_width(190.0_f32)
-                    .hint_text("Filter decoys…"),
+                    .hint_text("Filter decoys..."),
             );
             ui.checkbox(&mut self.show_uninstalled, "Show uninstalled apps");
         });
@@ -568,6 +583,12 @@ impl DecoysTab {
                                                                     row.enabled,
                                                                 ));
                                                             }
+                                                            icons.show(
+                                                                ui,
+                                                                &row.detected.id,
+                                                                Some(&row.detected.category),
+                                                                TEXT_MUTED,
+                                                            );
                                                             let label =
                                                                 if row.detected.is_app_installed {
                                                                     RichText::new(&row.display_name)
@@ -640,6 +661,12 @@ impl DecoysTab {
                         };
 
                         ui.horizontal_wrapped(|ui| {
+                            icons.show(
+                                ui,
+                                &row.detected.id,
+                                Some(&row.detected.category),
+                                TEXT_MUTED,
+                            );
                             ui.heading(&row.display_name);
                             let (fg, bg) = row.state.colors();
                             badge(ui, row.state.label(), fg, bg);
@@ -692,7 +719,7 @@ impl DecoysTab {
                                     } else {
                                         ui.label(RichText::new("Auto-detected").color(TEXT_MUTED));
                                     }
-                                    if ui.button("Browse…").clicked() {
+                                    if ui.button("Browse...").clicked() {
                                         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                                             pending_override = Some((
                                                 row.detected.id.clone(),

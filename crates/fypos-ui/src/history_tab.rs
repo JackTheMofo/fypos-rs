@@ -3,14 +3,16 @@
 
 use eframe::egui::{self, RichText, ScrollArea};
 use fypos_core::{
-    verify_authenticode, Config, EventAction, EventRecord, LogStore, EVENTS_LOG_PATH,
-    QUARANTINE_DIR,
+    event_incident_key, format_utc_iso_as_local, is_process_alive_matching, now_utc_iso8601,
+    unresolved_frozen_incidents, verify_authenticode, Config, EventAction, EventRecord, LogStore,
+    EVENTS_LOG_PATH, QUARANTINE_DIR,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::icons::IconCache;
 use crate::theme::{
     badge, card_frame, detect_daemon_exe_path, display_name_for_decoy, BAD_BG, BAD_FG, NEUTRAL_BG,
     NEUTRAL_FG, OK_BG, OK_FG, TEXT_MUTED, WARN_BG, WARN_FG,
@@ -26,6 +28,7 @@ struct QuarantinedFile {
 
 pub struct HistoryTab {
     events: Vec<EventRecord>,
+    unresolved_live_keys: HashSet<String>,
     signature_cache: HashMap<String, bool>,
     quarantine_files: Vec<QuarantinedFile>,
     confirm_delete: Option<PathBuf>,
@@ -39,6 +42,7 @@ impl HistoryTab {
     pub fn new() -> Self {
         let mut this = Self {
             events: Vec::new(),
+            unresolved_live_keys: HashSet::new(),
             signature_cache: HashMap::new(),
             quarantine_files: Vec::new(),
             confirm_delete: None,
@@ -53,7 +57,13 @@ impl HistoryTab {
 
     pub fn refresh(&mut self) {
         let store = LogStore::new(EVENTS_LOG_PATH);
-        let mut events = store.read_all().unwrap_or_default();
+        let chron_events = store.read_all().unwrap_or_default();
+        let unresolved_live_keys: HashSet<String> = unresolved_frozen_incidents(&chron_events)
+            .into_iter()
+            .filter(|ev| is_process_alive_matching(ev.pid, &ev.file_path, ev.process_start_time))
+            .map(|ev| event_incident_key(&ev))
+            .collect();
+        let mut events = chron_events;
         events.reverse(); // Newest first.
 
         for ev in &events {
@@ -104,10 +114,17 @@ impl HistoryTab {
         }
 
         self.events = events;
+        self.unresolved_live_keys = unresolved_live_keys;
         self.quarantine_files = qfiles;
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, config: &mut Config, save_config: &mut bool) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        config: &mut Config,
+        icons: &mut IconCache,
+        save_config: &mut bool,
+    ) {
         ui.horizontal_wrapped(|ui| {
             ui.heading("History & Quarantine");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -149,30 +166,53 @@ impl HistoryTab {
         }
 
         if let Some(target) = self.confirm_trust.clone() {
+            let hash_preview = target
+                .sha256
+                .clone()
+                .or_else(|| fypos_core::sha256_file(&target.file_path).ok());
             card_frame().show(ui, |ui| {
                 ui.label(
-                    RichText::new("Confirm Trust Executable")
+                    RichText::new("Confirm Always allow")
                         .color(WARN_FG)
                         .strong(),
                 );
                 ui.label(format!(
-                    "FYPOS will stop freezing '{}' and remove its outbound firewall block rule.",
+                    "FYPOS will resume '{}' (if frozen), remove its firewall block, and stop freezing this exact file version (path + SHA-256).",
                     target.file_path
                 ));
-                if let Some(hash) = &target.sha256 {
+                if let Some(hash) = &hash_preview {
                     ui.label(
                         RichText::new(format!("SHA-256: {hash}"))
                             .color(TEXT_MUTED)
                             .monospace(),
                     );
+                } else {
+                    ui.label(
+                        RichText::new(
+                            "SHA-256 could not be computed (file may have moved or been deleted).",
+                        )
+                        .color(BAD_FG),
+                    );
                 }
+                ui.label(
+                    RichText::new(
+                        "If this program updates or its file changes, you will need to allow it again.",
+                    )
+                    .color(TEXT_MUTED),
+                );
                 ui.add_space(4.0_f32);
                 ui.horizontal(|ui| {
-                    if ui
-                        .button(RichText::new("Confirm Trust").color(OK_FG))
-                        .clicked()
+                    if hash_preview.is_some()
+                        && ui
+                            .button(RichText::new("Confirm Always allow").color(OK_FG))
+                            .clicked()
                     {
-                        self.trust_event_path(&target, config, save_config);
+                        self.always_allow_event(
+                            &target,
+                            hash_preview.as_deref(),
+                            config,
+                            save_config,
+                        );
                         self.confirm_trust = None;
                     }
                     if ui.button("Cancel").clicked() {
@@ -224,28 +264,46 @@ impl HistoryTab {
                             ev.process_name.clone()
                         };
                         let decoy_label = display_name_for_decoy(&ev.decoy_touched);
-                        let plain_line = format!("{proc_label} → opened {decoy_label}");
+                        let plain_line = format!("{proc_label} opened {decoy_label}");
                         let path_lower = ev.file_path.to_ascii_lowercase();
                         let unsigned = self.signature_cache.get(&ev.file_path) == Some(&false);
-                        let already_trusted = config
-                            .trusted_paths
+                        let already_allowed = config
+                            .allowed_programs
                             .iter()
-                            .any(|p| p.eq_ignore_ascii_case(&ev.file_path));
+                            .any(|p| p.path.eq_ignore_ascii_case(&ev.file_path));
+                        let hash_changed_note = ev
+                            .parent_process
+                            .as_deref()
+                            .is_some_and(|p| p.contains("changed since it was allowed"));
+                        let is_live_held =
+                            self.unresolved_live_keys.contains(&event_incident_key(ev));
+                        let local_time = format_utc_iso_as_local(&ev.timestamp);
 
                         ui.horizontal_wrapped(|ui| {
+                            icons.show(ui, &ev.decoy_touched, None, TEXT_MUTED);
                             ui.label(RichText::new(&plain_line).strong());
                             match ev.action {
-                                EventAction::Frozen => badge(ui, "frozen", BAD_FG, BAD_BG),
+                                EventAction::Frozen if is_live_held => {
+                                    badge(ui, "frozen", BAD_FG, BAD_BG)
+                                }
+                                EventAction::Frozen => {
+                                    badge(ui, "ended / resolved", NEUTRAL_FG, NEUTRAL_BG)
+                                }
                                 EventAction::Quarantined => {
                                     badge(ui, "quarantined", BAD_FG, BAD_BG)
                                 }
+                                EventAction::Resumed => badge(ui, "allowed once", OK_FG, OK_BG),
+                                EventAction::Trusted => badge(ui, "always allowed", OK_FG, OK_BG),
                                 EventAction::AllowedWhitelisted => {
                                     badge(ui, "whitelisted", OK_FG, OK_BG)
                                 }
                                 EventAction::Logged => badge(ui, "logged", NEUTRAL_FG, NEUTRAL_BG),
                             }
-                            if already_trusted {
-                                badge(ui, "trusted", OK_FG, OK_BG);
+                            if already_allowed && ev.action != EventAction::Trusted {
+                                badge(ui, "always allowed", OK_FG, OK_BG);
+                            }
+                            if hash_changed_note {
+                                badge(ui, "file changed", WARN_FG, WARN_BG);
                             }
                             if unsigned {
                                 badge(ui, "unsigned", WARN_FG, WARN_BG);
@@ -257,14 +315,28 @@ impl HistoryTab {
                                 badge(ui, "Temp", WARN_FG, WARN_BG);
                             }
                         });
+                        if hash_changed_note {
+                            ui.label(
+                                RichText::new(
+                                    "This file changed since it was allowed (e.g. updated). Allow it again if you trust the new version.",
+                                )
+                                .color(WARN_FG),
+                            );
+                        }
 
                         // Action buttons for actionable events.
                         if matches!(ev.action, EventAction::Frozen | EventAction::Logged)
                             && ev.decoy_touched != "whitelist-load-error"
                         {
                             ui.horizontal_wrapped(|ui| {
-                                if ev.action == EventAction::Frozen && ev.pid > 0 {
-                                    if ui.button("Resume").clicked() {
+                                if is_live_held && ev.pid > 0 {
+                                    if ui
+                                        .button("Allow once")
+                                        .on_hover_text(
+                                            "Resume now, and freeze again if it touches a decoy later.",
+                                        )
+                                        .clicked()
+                                    {
                                         resume_req = Some(ev.clone());
                                     }
                                     if ui
@@ -274,7 +346,14 @@ impl HistoryTab {
                                         quarantine_req = Some(ev.clone());
                                     }
                                 }
-                                if !already_trusted && ui.button("Trust").clicked() {
+                                if (!already_allowed || hash_changed_note)
+                                    && ui
+                                        .button("Always allow")
+                                        .on_hover_text(
+                                            "Allow this exact file (path + SHA-256). Must be re-allowed if updated.",
+                                        )
+                                        .clicked()
+                                {
                                     self.confirm_trust = Some(ev.clone());
                                 }
                             });
@@ -282,7 +361,7 @@ impl HistoryTab {
 
                         // Technical details collapsed by default.
                         egui::CollapsingHeader::new(
-                            RichText::new(format!("Details ({})", ev.timestamp)).color(TEXT_MUTED),
+                            RichText::new(format!("Details ({local_time})")).color(TEXT_MUTED),
                         )
                         .id_salt(("event_details", idx))
                         .default_open(false)
@@ -422,18 +501,27 @@ impl HistoryTab {
         });
 
         if let Some(ev) = resume_req {
+            let start_arg = ev.process_start_time.unwrap_or(0).to_string();
             self.run_daemon_action(
-                &["--resume-pid", &ev.pid.to_string(), &ev.file_path],
-                "Resume",
+                &[
+                    "--allow-once",
+                    &ev.pid.to_string(),
+                    &ev.file_path,
+                    &start_arg,
+                    &ev.decoy_touched,
+                ],
+                "Allow once",
             );
         }
         if let Some(ev) = quarantine_req {
+            let start_arg = ev.process_start_time.unwrap_or(0).to_string();
             self.run_daemon_action(
                 &[
                     "--quarantine-pid",
                     &ev.pid.to_string(),
                     &ev.file_path,
                     &ev.decoy_touched,
+                    &start_arg,
                 ],
                 "Quarantine",
             );
@@ -455,20 +543,57 @@ impl HistoryTab {
         }
     }
 
-    fn trust_event_path(&mut self, ev: &EventRecord, config: &mut Config, save_config: &mut bool) {
-        if !config
-            .trusted_paths
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(&ev.file_path))
-        {
-            config.trusted_paths.push(ev.file_path.clone());
-            *save_config = true;
+    fn always_allow_event(
+        &mut self,
+        ev: &EventRecord,
+        sha256: Option<&str>,
+        config: &mut Config,
+        save_config: &mut bool,
+    ) {
+        let Some(hash) = sha256 else {
+            self.status_message =
+                Some("Always allow aborted: could not compute SHA-256 for executable.".to_string());
+            return;
+        };
+        config.allow_program(ev.file_path.clone(), hash);
+        *save_config = true;
+
+        let is_live_held = self.unresolved_live_keys.contains(&event_incident_key(ev));
+        if is_live_held && ev.pid > 0 {
+            let start_arg = ev.process_start_time.unwrap_or(0).to_string();
+            self.run_daemon_action(
+                &[
+                    "--allow-once",
+                    &ev.pid.to_string(),
+                    &ev.file_path,
+                    &start_arg,
+                    &ev.decoy_touched,
+                ],
+                "Always allow (resume)",
+            );
+        } else {
+            self.run_daemon_action(&["--unblock-exe", &ev.file_path], "Remove firewall block");
         }
-        self.run_daemon_action(&["--unblock-exe", &ev.file_path], "Remove firewall block");
+
+        let store = LogStore::new(EVENTS_LOG_PATH);
+        let trust_record = EventRecord {
+            timestamp: now_utc_iso8601(),
+            file_path: ev.file_path.clone(),
+            sha256: Some(hash.to_string()),
+            parent_process: None,
+            command_line: None,
+            decoy_touched: ev.decoy_touched.clone(),
+            action: EventAction::Trusted,
+            pid: ev.pid,
+            process_start_time: ev.process_start_time,
+            process_name: ev.process_name.clone(),
+        };
+        let _ = store.append(&trust_record);
         self.status_message = Some(format!(
-            "Trusted '{}' in config.toml. FYPOS will ignore it in future events.",
+            "Always allowed '{}' (path + SHA-256). If it updates, allow it again.",
             ev.file_path
         ));
+        self.refresh();
     }
 
     fn run_daemon_action(&mut self, args: &[&str], label: &str) {

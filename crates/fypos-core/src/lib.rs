@@ -7,8 +7,9 @@ pub mod signature;
 pub mod startup;
 
 pub use config::{
-    classify_protection_state, resolve_spec_path, Config, DaemonStatus, ProtectionState,
-    CONFIG_PATH, DAEMON_HEARTBEAT_STALE_SECS, DAEMON_STATUS_PATH, DATA_DIR, DECOY_MANIFEST_PATH,
+    check_allowed_program, classify_protection_state, normalize_exe_path, resolve_spec_path,
+    AllowCheck, AllowedProgram, Config, DaemonStatus, ProtectionState, CONFIG_PATH,
+    DAEMON_HEARTBEAT_STALE_SECS, DAEMON_STATUS_PATH, DATA_DIR, DECOY_MANIFEST_PATH,
     DEFAULT_DECOYS_SPEC_PATH, DEFAULT_WHITELIST_SPEC_PATH, EVENTS_LOG_PATH, QUARANTINE_DIR,
 };
 pub use decoys::{
@@ -17,7 +18,10 @@ pub use decoys::{
     RemoveOutcome, RemoveReport, VerifyOutcome, VerifyReport, WhitelistSpec,
 };
 pub use log_store::{
-    now_local_display, now_utc_iso8601, sha256_file, sha256_hex, EventAction, EventRecord, LogStore,
+    count_live_held_processes, event_incident_key, format_unix_local, format_utc_iso_as_local,
+    get_process_start_time, is_process_alive_matching, local_utc_offset_secs, now_local_display,
+    now_utc_iso8601, parse_utc_iso8601, sha256_file, sha256_hex, unresolved_frozen_incidents,
+    EventAction, EventRecord, LogStore,
 };
 pub use signature::{verify_authenticode, SignatureInfo};
 pub use startup::{

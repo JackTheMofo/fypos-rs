@@ -19,6 +19,7 @@ Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
+SetupIconFile=..\crates\fypos-ui\assets\fypos.ico
 UninstallDisplayIcon={app}\{#UiExe}
 
 [Files]
@@ -26,6 +27,7 @@ Source: "..\target\release\{#DaemonExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\target\release\{#UiExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\specs\decoys.toml"; DestDir: "{app}\specs"; Flags: ignoreversion
 Source: "..\specs\whitelist.toml"; DestDir: "{app}\specs"; Flags: ignoreversion
+Source: "..\crates\fypos-ui\assets\fypos.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Dirs]
 Name: "{commonappdata}\FYPOS"

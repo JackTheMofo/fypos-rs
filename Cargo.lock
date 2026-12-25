@@ -1245,7 +1245,9 @@ dependencies = [
  "eframe",
  "egui",
  "fypos-core",
+ "image",
  "rfd",
+ "tiny-skia",
  "tracing",
 ]
 

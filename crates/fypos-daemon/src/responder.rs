@@ -10,15 +10,19 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use fypos_core::{
-    now_utc_iso8601, sha256_file, verify_authenticode, EventAction, EventRecord, LogStore,
-    PathContext, WhitelistSpec, QUARANTINE_DIR,
+    check_allowed_program, get_process_start_time, is_process_alive_matching, now_utc_iso8601,
+    sha256_file, verify_authenticode, AllowCheck, AllowedProgram, EventAction, EventRecord,
+    LogStore, PathContext, WhitelistSpec, QUARANTINE_DIR,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, RwLock};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+
+/// Grace period after "Allow once" to ignore stale ETW events still queued from the first hit.
+pub const ALLOW_ONCE_COOLDOWN: Duration = Duration::from_secs(3);
 
 use crate::notify::Notifier;
 
@@ -62,6 +66,8 @@ const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
 #[derive(Debug, Clone, Default)]
 pub struct ProcessInfo {
     pub pid: u32,
+    /// Windows process creation FILETIME for PID-reuse-safe deduplication & resume verification.
+    pub creation_time: Option<u64>,
     pub process_name: String,
     pub exe_path: Option<String>,
     pub parent_pid: Option<u32>,
@@ -137,6 +143,7 @@ pub fn resolve_process_info(pid: u32) -> ProcessInfo {
     }
 
     info.command_line = query_command_line(handle.0);
+    info.creation_time = get_process_start_time(pid);
 
     unsafe {
         let _ = CloseHandle(handle);
@@ -503,12 +510,19 @@ pub fn suspend_process(pid: u32) -> Result<()> {
     bail!("NtSuspendProcess is only supported on Windows (pid={pid})")
 }
 
-/// Resume a previously suspended process via `NtResumeProcess` (used by `fypos-ui`).
+/// Fully resume a previously suspended process and verify every thread is running.
+///
+/// Calls `NtResumeProcess`, then enumerates all threads of `pid` and calls `ResumeThread`
+/// until each thread reports a previous suspend count of `0` or `1` (meaning now `0`).
 #[cfg(windows)]
-#[allow(dead_code)]
 pub fn resume_process(pid: u32) -> Result<()> {
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SUSPEND_RESUME};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenThread, ResumeThread, PROCESS_SUSPEND_RESUME, THREAD_SUSPEND_RESUME,
+    };
 
     if pid == 0 || pid == 4 {
         bail!("refusing to resume kernel PID {pid}");
@@ -520,9 +534,63 @@ pub fn resume_process(pid: u32) -> Result<()> {
     unsafe {
         let _ = CloseHandle(handle);
     }
-
     if status < 0 {
         bail!("NtResumeProcess failed for PID {pid} with NTSTATUS 0x{status:08X}");
+    }
+
+    // Drain any residual per-thread suspend counts left by earlier repeated suspends,
+    // confirming every thread reaches suspend count 0 (running).
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }.with_context(|| {
+        format!("CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD) failed for PID {pid}")
+    })?;
+    let mut entry = THREADENTRY32 {
+        dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+
+    let mut verified_threads = 0usize;
+    let mut failed_threads = 0usize;
+    if unsafe { Thread32First(snap, &mut entry) }.is_ok() {
+        loop {
+            if entry.th32OwnerProcessID == pid {
+                match unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) } {
+                    Ok(th) => {
+                        let mut cleared = false;
+                        for _ in 0..64 {
+                            let prev = unsafe { ResumeThread(th) };
+                            if prev == u32::MAX {
+                                break;
+                            }
+                            if prev <= 1 {
+                                cleared = true;
+                                break;
+                            }
+                        }
+                        unsafe {
+                            let _ = CloseHandle(th);
+                        }
+                        if cleared {
+                            verified_threads += 1;
+                        } else {
+                            failed_threads += 1;
+                        }
+                    }
+                    Err(_) => failed_threads += 1,
+                }
+            }
+            if unsafe { Thread32Next(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+
+    if failed_threads > 0 {
+        bail!(
+            "PID {pid} resume incomplete: {failed_threads} thread(s) could not be verified running ({verified_threads} resumed)"
+        );
     }
     Ok(())
 }
@@ -571,8 +639,15 @@ pub fn unblock_executable_outbound(exe_path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Verify that `pid` still belongs to `expected_path`, resume it, and remove its firewall rule.
-pub fn resume_process_verified(pid: u32, expected_path: &str) -> Result<bool> {
+/// Verify that `pid` still belongs to `expected_path` (and `expected_start_time`),
+/// fully resume it, verify threads are running, remove its firewall rule, and log `Resumed`.
+pub fn resume_process_verified(
+    pid: u32,
+    expected_path: &str,
+    expected_start_time: Option<u64>,
+    decoy_touched: &str,
+    log_store: &LogStore,
+) -> Result<bool> {
     let info = resolve_process_info(pid);
     if !pid_matches_expected_path(info.exe_path.as_deref(), expected_path) {
         bail!(
@@ -580,8 +655,39 @@ pub fn resume_process_verified(pid: u32, expected_path: &str) -> Result<bool> {
             info.exe_path
         );
     }
+    if let Some(expected_start) = expected_start_time {
+        if info.creation_time != Some(expected_start) {
+            bail!(
+                "PID {pid} start time changed (expected {expected_start}, got {:?}); refusing to resume",
+                info.creation_time
+            );
+        }
+    }
+
     resume_process(pid)?;
+
+    if !is_process_alive_matching(pid, expected_path, expected_start_time) {
+        bail!("PID {pid} is no longer running after resume attempt");
+    }
+
     let firewall_removed = unblock_executable_outbound(expected_path).is_ok();
+    let exe_name = Path::new(expected_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| expected_path.to_string());
+    let record = EventRecord {
+        timestamp: now_utc_iso8601(),
+        file_path: expected_path.to_string(),
+        sha256: sha256_file(expected_path).ok(),
+        parent_process: None,
+        command_line: None,
+        decoy_touched: decoy_touched.to_string(),
+        action: EventAction::Resumed,
+        pid,
+        process_start_time: expected_start_time.or(info.creation_time),
+        process_name: exe_name,
+    };
+    let _ = log_store.append(&record);
     Ok(firewall_removed)
 }
 
@@ -589,6 +695,7 @@ pub fn resume_process_verified(pid: u32, expected_path: &str) -> Result<bool> {
 pub fn terminate_and_quarantine_verified(
     pid: u32,
     expected_path: &Path,
+    expected_start_time: Option<u64>,
     quarantine_dir: &Path,
     decoy_touched: &str,
     log_store: &LogStore,
@@ -602,8 +709,22 @@ pub fn terminate_and_quarantine_verified(
             info.exe_path
         );
     }
-    let dest =
-        terminate_and_quarantine(pid, expected_path, quarantine_dir, decoy_touched, log_store)?;
+    if let Some(expected_start) = expected_start_time {
+        if info.creation_time != Some(expected_start) {
+            bail!(
+                "PID {pid} start time changed (expected {expected_start}, got {:?}); refusing to terminate",
+                info.creation_time
+            );
+        }
+    }
+    let dest = terminate_and_quarantine(
+        pid,
+        expected_path,
+        quarantine_dir,
+        decoy_touched,
+        expected_start_time.or(info.creation_time),
+        log_store,
+    )?;
     let _ = unblock_executable_outbound(&expected_str);
     Ok(dest)
 }
@@ -644,6 +765,7 @@ pub fn terminate_and_quarantine(
     exe_path: &Path,
     quarantine_dir: &Path,
     decoy_touched: &str,
+    process_start_time: Option<u64>,
     log_store: &LogStore,
 ) -> Result<PathBuf> {
     if pid == 0 || pid == 4 || pid == std::process::id() {
@@ -692,6 +814,7 @@ pub fn terminate_and_quarantine(
         decoy_touched: decoy_touched.to_string(),
         action: EventAction::Quarantined,
         pid,
+        process_start_time,
         process_name: file_name.to_string(),
     };
     let _ = log_store.append(&record);
@@ -727,6 +850,7 @@ fn terminate_process_raw(pid: u32) -> Result<()> {
 pub enum HitOutcome {
     AllowedWhitelisted { reason: String },
     SkippedFailSafe { reason: String },
+    AlreadyHandled,
     LoggedOnly,
     Frozen { firewall_blocked: bool },
 }
@@ -740,7 +864,7 @@ pub struct RuntimeState {
     pub monitoring_enabled: bool,
     pub freeze_on_hit: bool,
     pub notifications_enabled: bool,
-    pub trusted_paths: Vec<String>,
+    pub allowed_programs: Vec<AllowedProgram>,
     pub whitelist: Option<WhitelistSpec>,
     pub whitelist_error: Option<String>,
     pub whitelist_path: Option<PathBuf>,
@@ -758,7 +882,7 @@ impl RuntimeState {
                 monitoring_enabled,
                 freeze_on_hit,
                 notifications_enabled,
-                trusted_paths: Vec::new(),
+                allowed_programs: Vec::new(),
                 whitelist: Some(wl),
                 whitelist_error: None,
                 whitelist_path: Some(path),
@@ -767,7 +891,7 @@ impl RuntimeState {
                 monitoring_enabled,
                 freeze_on_hit,
                 notifications_enabled,
-                trusted_paths: Vec::new(),
+                allowed_programs: Vec::new(),
                 whitelist: None,
                 whitelist_error: Some(err.to_string()),
                 whitelist_path: None,
@@ -807,6 +931,10 @@ pub struct Responder {
     path_ctx: PathContext,
     log_store: LogStore,
     apply_firewall: bool,
+    /// Deduplicates repeated ETW hits (NameCreate/Create/Read) for the same `(pid, start_time)`.
+    handled_processes: Mutex<HashSet<(u32, Option<u64>)>>,
+    /// Short cooldown after "Allow once" so stale queued events from the first hit are ignored.
+    allow_once_cooldown: Mutex<HashMap<(u32, Option<u64>), Instant>>,
 }
 
 impl Responder {
@@ -820,6 +948,20 @@ impl Responder {
             path_ctx,
             log_store,
             apply_firewall: true,
+            handled_processes: Mutex::new(HashSet::new()),
+            allow_once_cooldown: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Clear `handled_processes` for an "Allow once" release and start a brief cooldown
+    /// so stale queued ETW events from the first hit are ignored while future hits freeze again.
+    pub fn record_allow_once(&self, pid: u32, start_time: Option<u64>, now: Instant) {
+        let key = (pid, start_time);
+        if let Ok(mut seen) = self.handled_processes.lock() {
+            seen.remove(&key);
+        }
+        if let Ok(mut cd) = self.allow_once_cooldown.lock() {
+            cd.insert(key, now + ALLOW_ONCE_COOLDOWN);
         }
     }
 
@@ -834,7 +976,7 @@ impl Responder {
             monitoring_enabled: true,
             freeze_on_hit,
             notifications_enabled: false,
-            trusted_paths: Vec::new(),
+            allowed_programs: Vec::new(),
             whitelist: Some(whitelist),
             whitelist_error: None,
             whitelist_path: None,
@@ -849,41 +991,73 @@ impl Responder {
     }
 
     /// Evaluate safety rules for a resolved process without executing any side effects.
+    #[allow(dead_code)]
     pub fn evaluate(&self, info: &ProcessInfo) -> SafetyDecision {
+        let sha_opt = info.exe_path.as_deref().and_then(|p| sha256_file(p).ok());
+        self.evaluate_with_hash(info, sha_opt.as_deref()).0
+    }
+
+    /// Evaluate safety rules using an explicit SHA-256 hash (also returns true if a previously
+    /// allowed program's file hash changed and must be allowed again).
+    pub fn evaluate_with_hash(
+        &self,
+        info: &ProcessInfo,
+        actual_sha256: Option<&str>,
+    ) -> (SafetyDecision, bool) {
         let guard = match self.state.read() {
             Ok(g) => g,
             Err(_) => {
-                return SafetyDecision::FailSafeSkip {
-                    reason: "runtime state lock poisoned".to_string(),
-                };
+                return (
+                    SafetyDecision::FailSafeSkip {
+                        reason: "runtime state lock poisoned".to_string(),
+                    },
+                    false,
+                );
             }
         };
 
         if let Some(err) = &guard.whitelist_error {
-            return SafetyDecision::FailSafeSkip {
-                reason: format!("whitelist unavailable (never freezing): {err}"),
-            };
+            return (
+                SafetyDecision::FailSafeSkip {
+                    reason: format!("whitelist unavailable (never freezing): {err}"),
+                },
+                false,
+            );
         }
         let Some(whitelist) = &guard.whitelist else {
-            return SafetyDecision::FailSafeSkip {
-                reason: "whitelist not loaded (never freezing)".to_string(),
-            };
+            return (
+                SafetyDecision::FailSafeSkip {
+                    reason: "whitelist not loaded (never freezing)".to_string(),
+                },
+                false,
+            );
         };
 
+        let mut hash_changed = false;
         if let Some(exe) = info.exe_path.as_deref() {
-            let norm = normalize_cmp_path(exe);
-            if guard
-                .trusted_paths
-                .iter()
-                .any(|p| normalize_cmp_path(p) == norm)
-            {
-                return SafetyDecision::Allow {
-                    reason: "explicitly trusted by user".to_string(),
-                };
+            match check_allowed_program(exe, actual_sha256, &guard.allowed_programs) {
+                AllowCheck::Allowed => {
+                    return (
+                        SafetyDecision::Allow {
+                            reason: "always allowed by user (path + SHA-256 matched)".to_string(),
+                        },
+                        false,
+                    );
+                }
+                AllowCheck::HashChanged { expected, actual } => {
+                    tracing::warn!(
+                        exe,
+                        %expected,
+                        %actual,
+                        "allowed program changed since it was trusted; must be allowed again"
+                    );
+                    hash_changed = true;
+                }
+                AllowCheck::NotListed => {}
             }
         }
 
-        evaluate_process_safety(
+        let decision = evaluate_process_safety(
             info.pid,
             std::process::id(),
             &info.process_name,
@@ -891,11 +1065,23 @@ impl Responder {
             info.signer.as_deref(),
             whitelist,
             &self.path_ctx,
-        )
+        );
+        (decision, hash_changed)
     }
 
     /// Handle a decoy file-access event end-to-end: whitelist gate -> freeze -> firewall -> log.
     pub fn handle_decoy_hit(&self, info: &ProcessInfo, decoy_touched: &str) -> Result<HitOutcome> {
+        self.handle_decoy_hit_at(info, decoy_touched, Instant::now(), None)
+    }
+
+    /// Clock-injectable hit handler supporting deterministic tests for allow-once & hash changes.
+    pub fn handle_decoy_hit_at(
+        &self,
+        info: &ProcessInfo,
+        decoy_touched: &str,
+        now: Instant,
+        override_sha256: Option<&str>,
+    ) -> Result<HitOutcome> {
         let (monitoring_enabled, freeze_on_hit, notifications_enabled) = {
             let guard = self
                 .state
@@ -914,7 +1100,26 @@ impl Responder {
             });
         }
 
-        let decision = self.evaluate(info);
+        let proc_key = (info.pid, info.creation_time);
+        {
+            if let Ok(mut cd) = self.allow_once_cooldown.lock() {
+                if let Some(&until) = cd.get(&proc_key) {
+                    if now < until {
+                        tracing::debug!(
+                            pid = info.pid,
+                            "ignoring queued ETW event during allow-once cooldown"
+                        );
+                        return Ok(HitOutcome::AlreadyHandled);
+                    }
+                    cd.remove(&proc_key);
+                }
+            }
+        }
+
+        let computed_sha = override_sha256
+            .map(str::to_string)
+            .or_else(|| info.exe_path.as_deref().and_then(|p| sha256_file(p).ok()));
+        let (decision, hash_changed) = self.evaluate_with_hash(info, computed_sha.as_deref());
         let file_path = info
             .exe_path
             .clone()
@@ -924,6 +1129,15 @@ impl Responder {
             (Some(name), None) => Some(name.clone()),
             (None, Some(ppid)) => Some(format!("pid={ppid}")),
             (None, None) => None,
+        };
+        let parent_with_note = if hash_changed {
+            let note = "file changed since it was allowed (e.g. updated) - allow it again";
+            Some(match parent_process {
+                Some(p) => format!("{p} | {note}"),
+                None => note.to_string(),
+            })
+        } else {
+            parent_process
         };
 
         match decision {
@@ -937,43 +1151,64 @@ impl Responder {
                     timestamp: now_utc_iso8601(),
                     file_path,
                     sha256: None,
-                    parent_process,
+                    parent_process: parent_with_note,
                     command_line: info.command_line.clone(),
                     decoy_touched: decoy_touched.to_string(),
                     action: EventAction::Logged,
                     pid: info.pid,
+                    process_start_time: info.creation_time,
                     process_name: info.process_name.clone(),
                 };
                 let _ = self.log_store.append(&record);
                 Ok(HitOutcome::SkippedFailSafe { reason })
             }
             SafetyDecision::Actionable => {
+                {
+                    let mut seen = self
+                        .handled_processes
+                        .lock()
+                        .map_err(|_| anyhow!("handled_processes lock poisoned"))?;
+                    if !seen.insert(proc_key) {
+                        tracing::debug!(
+                            pid = info.pid,
+                            start = ?info.creation_time,
+                            "ignoring duplicate ETW hit for already-handled process"
+                        );
+                        return Ok(HitOutcome::AlreadyHandled);
+                    }
+                }
+
                 let exe_path = info
                     .exe_path
                     .as_deref()
                     .ok_or_else(|| anyhow!("missing exe_path for actionable PID {}", info.pid))?;
-                let sha256 = sha256_file(exe_path).ok();
 
                 if !freeze_on_hit {
                     let record = EventRecord {
                         timestamp: now_utc_iso8601(),
                         file_path,
-                        sha256,
-                        parent_process,
+                        sha256: computed_sha,
+                        parent_process: parent_with_note,
                         command_line: info.command_line.clone(),
                         decoy_touched: decoy_touched.to_string(),
                         action: EventAction::Logged,
                         pid: info.pid,
+                        process_start_time: info.creation_time,
                         process_name: info.process_name.clone(),
                     };
                     self.log_store.append(&record)?;
                     return Ok(HitOutcome::LoggedOnly);
                 }
 
-                // 1. Freeze immediately via NtSuspendProcess.
-                suspend_process(info.pid)?;
+                // 1. Freeze ONCE via NtSuspendProcess.
+                if let Err(err) = suspend_process(info.pid) {
+                    if let Ok(mut seen) = self.handled_processes.lock() {
+                        seen.remove(&proc_key);
+                    }
+                    return Err(err);
+                }
 
-                // 2. Add outbound Windows Firewall block rule.
+                // 2. Add ONE outbound Windows Firewall block rule.
                 let firewall_blocked = if self.apply_firewall {
                     match block_executable_outbound(exe_path) {
                         Ok(()) => true,
@@ -986,21 +1221,22 @@ impl Responder {
                     false
                 };
 
-                // 3. Log the incident to C:\ProgramData\FYPOS\events.jsonl.
+                // 3. Log ONE incident to C:\ProgramData\FYPOS\events.jsonl.
                 let record = EventRecord {
                     timestamp: now_utc_iso8601(),
                     file_path,
-                    sha256,
-                    parent_process,
+                    sha256: computed_sha,
+                    parent_process: parent_with_note,
                     command_line: info.command_line.clone(),
                     decoy_touched: decoy_touched.to_string(),
                     action: EventAction::Frozen,
                     pid: info.pid,
+                    process_start_time: info.creation_time,
                     process_name: info.process_name.clone(),
                 };
                 self.log_store.append(&record)?;
 
-                // 4. Fire native Windows Toast notification (best-effort).
+                // 4. Fire ONE native Windows Toast notification (best-effort).
                 Notifier::new(notifications_enabled)
                     .notify_process_frozen(&info.process_name, decoy_touched);
 
@@ -1017,6 +1253,7 @@ impl Responder {
             exe_path,
             Path::new(QUARANTINE_DIR),
             decoy_touched,
+            None,
             &self.log_store,
         )
     }
@@ -1209,30 +1446,156 @@ mod tests {
     }
 
     #[test]
-    fn user_trusted_path_is_allowed() {
+    fn allow_once_always_allow_changed_file_and_removal() {
         let wl = load_real_whitelist();
+        let hash_v1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let hash_v2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let exe_path = r"C:\Users\Alice\Tools\backup.exe";
+
+        let mut cfg = Config::default();
+        cfg.allow_program(exe_path, hash_v1);
+        assert_eq!(cfg.allowed_programs.len(), 1);
+
         let state = Arc::new(RwLock::new(RuntimeState {
             monitoring_enabled: true,
-            freeze_on_hit: true,
+            freeze_on_hit: false,
             notifications_enabled: false,
-            trusted_paths: vec![r"C:\Users\Alice\Tools\backup.exe".to_string()],
+            allowed_programs: cfg.allowed_programs.clone(),
             whitelist: Some(wl),
             whitelist_error: None,
             whitelist_path: None,
         }));
         let log_path =
-            std::env::temp_dir().join(format!("fypos-trust-test-{}.jsonl", std::process::id()));
-        let responder = Responder::new_shared(state, windows_ctx(), LogStore::new(&log_path));
+            std::env::temp_dir().join(format!("fypos-allow-modes-{}.jsonl", std::process::id()));
+        let _ = fs::remove_file(&log_path);
+        let store = LogStore::new(&log_path);
+        let responder = Responder::new_shared(Arc::clone(&state), windows_ctx(), store.clone())
+            .with_firewall_rules(false);
+
         let info = ProcessInfo {
             pid: 7777,
+            creation_time: Some(500),
             process_name: "backup.exe".to_string(),
-            exe_path: Some(r"c:\users\alice\tools\backup.exe".to_string()),
+            exe_path: Some(exe_path.to_string()),
             ..Default::default()
         };
+
+        // 1. Always allow: matching path + SHA-256 is allowed.
+        let t0 = Instant::now();
         assert!(matches!(
-            responder.evaluate(&info),
-            SafetyDecision::Allow { .. }
+            responder
+                .handle_decoy_hit_at(&info, "home-passwords", t0, Some(hash_v1))
+                .unwrap(),
+            HitOutcome::AllowedWhitelisted { .. }
         ));
+
+        // 2. Changed file (same path, different SHA-256): NOT trusted, flagged with update note.
+        let changed = responder
+            .handle_decoy_hit_at(&info, "home-passwords", t0, Some(hash_v2))
+            .unwrap();
+        assert_eq!(changed, HitOutcome::LoggedOnly);
+        let events = store.read_all().unwrap();
+        assert!(events
+            .last()
+            .unwrap()
+            .parent_process
+            .as_deref()
+            .unwrap_or("")
+            .contains("changed since it was allowed"));
+
+        // 3. Allow once: ignore stale queued events during cooldown, then catch again after!
+        responder.record_allow_once(info.pid, info.creation_time, t0);
+        assert_eq!(
+            responder
+                .handle_decoy_hit_at(
+                    &info,
+                    "home-passwords",
+                    t0 + Duration::from_secs(1),
+                    Some(hash_v2)
+                )
+                .unwrap(),
+            HitOutcome::AlreadyHandled
+        );
+        assert_eq!(
+            responder
+                .handle_decoy_hit_at(
+                    &info,
+                    "home-passwords",
+                    t0 + ALLOW_ONCE_COOLDOWN + Duration::from_secs(1),
+                    Some(hash_v2)
+                )
+                .unwrap(),
+            HitOutcome::LoggedOnly
+        );
+
+        // 4. Removal: removing from allowed_programs stops trusting even hash_v1.
+        assert!(cfg.remove_allowed_program(exe_path));
+        state.write().unwrap().allowed_programs = cfg.allowed_programs.clone();
+        assert_eq!(
+            responder.evaluate_with_hash(&info, Some(hash_v1)).0,
+            SafetyDecision::Actionable
+        );
+
+        let _ = fs::remove_file(&log_path);
+    }
+
+    use fypos_core::Config;
+
+    #[test]
+    fn repeated_hits_from_same_process_handled_once() {
+        let wl = load_real_whitelist();
+        let state = Arc::new(RwLock::new(RuntimeState {
+            monitoring_enabled: true,
+            freeze_on_hit: false, // Log-only mode exercises the full dedup path without Win32 suspend.
+            notifications_enabled: false,
+            allowed_programs: Vec::new(),
+            whitelist: Some(wl),
+            whitelist_error: None,
+            whitelist_path: None,
+        }));
+        let log_path =
+            std::env::temp_dir().join(format!("fypos-dedup-test-{}.jsonl", std::process::id()));
+        let _ = fs::remove_file(&log_path);
+        let store = LogStore::new(&log_path);
+        let responder =
+            Responder::new_shared(state, windows_ctx(), store.clone()).with_firewall_rules(false);
+
+        let hit1 = ProcessInfo {
+            pid: 9001,
+            creation_time: Some(133_800_000_000_000_001),
+            process_name: "reader.exe".to_string(),
+            exe_path: Some(r"C:\Users\Alice\AppData\Local\Temp\reader.exe".to_string()),
+            ..Default::default()
+        };
+
+        // Simulating NameCreate + Create + Read for the same process instance.
+        assert_eq!(
+            responder.handle_decoy_hit(&hit1, "home-passwords").unwrap(),
+            HitOutcome::LoggedOnly
+        );
+        assert_eq!(
+            responder.handle_decoy_hit(&hit1, "home-passwords").unwrap(),
+            HitOutcome::AlreadyHandled
+        );
+        assert_eq!(
+            responder.handle_decoy_hit(&hit1, "home-passwords").unwrap(),
+            HitOutcome::AlreadyHandled
+        );
+        assert_eq!(store.read_all().unwrap().len(), 1);
+
+        // A reused PID with a different creation_time MUST be handled as a new process.
+        let hit_reused = ProcessInfo {
+            creation_time: Some(133_800_000_000_000_999),
+            ..hit1
+        };
+        assert_eq!(
+            responder
+                .handle_decoy_hit(&hit_reused, "home-passwords")
+                .unwrap(),
+            HitOutcome::LoggedOnly
+        );
+        assert_eq!(store.read_all().unwrap().len(), 2);
+
         let _ = fs::remove_file(&log_path);
     }
 }

@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SERVICE_NAME: &str = "FYPOS";
 const RELOAD_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -50,34 +50,57 @@ fn main() -> Result<()> {
         return run_test_fire();
     }
 
-    if args.first().map(String::as_str) == Some("--resume-pid") {
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--resume-pid") | Some("--allow-once")
+    ) {
         let pid: u32 = args
             .get(1)
-            .context("--resume-pid requires <pid> <exe_path>")?
+            .context("--allow-once requires <pid> <exe_path> [start_time] [decoy]")?
             .parse()
             .context("invalid PID")?;
         let exe_path = args
             .get(2)
-            .context("--resume-pid requires <pid> <exe_path>")?;
-        let fw_removed = responder::resume_process_verified(pid, exe_path)?;
-        eprintln!("Resumed PID {pid} ({exe_path}). Firewall rule removed: {fw_removed}.");
+            .context("--allow-once requires <pid> <exe_path> [start_time] [decoy]")?;
+        let start_time: Option<u64> = args.get(3).and_then(|s| {
+            if s == "0" || s.is_empty() {
+                None
+            } else {
+                s.parse().ok()
+            }
+        });
+        let decoy = args.get(4).map(String::as_str).unwrap_or("unknown");
+        let log_store = LogStore::new(EVENTS_LOG_PATH);
+        let fw_removed =
+            responder::resume_process_verified(pid, exe_path, start_time, decoy, &log_store)?;
+        eprintln!(
+            "Allowed once: resumed PID {pid} ({exe_path}) and verified running. Firewall rule removed: {fw_removed}."
+        );
         return Ok(());
     }
 
     if args.first().map(String::as_str) == Some("--quarantine-pid") {
         let pid: u32 = args
             .get(1)
-            .context("--quarantine-pid requires <pid> <exe_path> <decoy>")?
+            .context("--quarantine-pid requires <pid> <exe_path> <decoy> [start_time]")?
             .parse()
             .context("invalid PID")?;
         let exe_path = args
             .get(2)
-            .context("--quarantine-pid requires <pid> <exe_path> <decoy>")?;
+            .context("--quarantine-pid requires <pid> <exe_path> <decoy> [start_time]")?;
         let decoy = args.get(3).map(String::as_str).unwrap_or("unknown");
+        let start_time: Option<u64> = args.get(4).and_then(|s| {
+            if s == "0" || s.is_empty() {
+                None
+            } else {
+                s.parse().ok()
+            }
+        });
         let log_store = LogStore::new(EVENTS_LOG_PATH);
         let dest = responder::terminate_and_quarantine_verified(
             pid,
             std::path::Path::new(exe_path),
+            start_time,
             std::path::Path::new(QUARANTINE_DIR),
             decoy,
             &log_store,
@@ -122,6 +145,7 @@ fn report_whitelist_error(err: &str, log_store: &LogStore, notifications_enabled
         decoy_touched: "whitelist-load-error".to_string(),
         action: EventAction::Logged,
         pid: std::process::id(),
+        process_start_time: fypos_core::get_process_start_time(std::process::id()),
         process_name: format!("whitelist error: {err}"),
     };
     let _ = log_store.append(&record);
@@ -142,13 +166,15 @@ struct LiveRuntime {
     config_stamp: responder::FileStamp,
     manifest_stamp: responder::FileStamp,
     whitelist_stamp: responder::FileStamp,
+    events_stamp: responder::FileStamp,
+    seen_event_count: usize,
     auto_update_enabled: bool,
     notifications_enabled: bool,
 }
 
 impl LiveRuntime {
     fn load(config_path: PathBuf, manifest_path: PathBuf, log_path: PathBuf) -> Self {
-        let log_store = LogStore::new(log_path);
+        let log_store = LogStore::new(&log_path);
         let config = Config::load(&config_path).unwrap_or_else(|err| {
             eprintln!(
                 "[FYPOS WARN] Failed to load config {}: {err}",
@@ -176,7 +202,7 @@ impl LiveRuntime {
             config.notifications_enabled,
             wl_res,
         );
-        initial_state.trusted_paths = config.trusted_paths.clone();
+        initial_state.allowed_programs = config.allowed_programs.clone();
         let state = Arc::new(RwLock::new(initial_state));
         let index = Arc::new(RwLock::new(etw::DecoyPathIndex::from_manifest(&manifest)));
         let responder = Arc::new(responder::Responder::new_shared(
@@ -193,11 +219,14 @@ impl LiveRuntime {
                 len: 0,
                 modified: None,
             });
+        let initial_events_len = log_store.read_all().map(|e| e.len()).unwrap_or(0);
 
         Self {
             config_stamp: responder::FileStamp::of(&config_path),
             manifest_stamp: responder::FileStamp::of(&manifest_path),
             whitelist_stamp: wl_stamp,
+            events_stamp: responder::FileStamp::of(&log_path),
+            seen_event_count: initial_events_len,
             config_path,
             manifest_path,
             state,
@@ -225,7 +254,7 @@ impl LiveRuntime {
                         g.monitoring_enabled = cfg.monitoring_enabled;
                         g.freeze_on_hit = cfg.freeze_on_hit;
                         g.notifications_enabled = cfg.notifications_enabled;
-                        g.trusted_paths = cfg.trusted_paths.clone();
+                        g.allowed_programs = cfg.allowed_programs.clone();
                     }
                     self.auto_update_enabled = cfg.auto_update_enabled;
                     self.notifications_enabled = cfg.notifications_enabled;
@@ -291,6 +320,25 @@ impl LiveRuntime {
                 }
             }
             self.whitelist_stamp = new_wl_stamp;
+        }
+
+        // Watch events.jsonl for newly appended "Allow once" (Resumed) records so the running
+        // daemon clears `handled_processes` and applies the brief cooldown window.
+        let new_events_stamp = responder::FileStamp::of(self.log_store.path());
+        if new_events_stamp != self.events_stamp {
+            if let Ok(events) = self.log_store.read_all() {
+                if events.len() > self.seen_event_count {
+                    let now = Instant::now();
+                    for ev in &events[self.seen_event_count..] {
+                        if ev.action == EventAction::Resumed {
+                            self.responder
+                                .record_allow_once(ev.pid, ev.process_start_time, now);
+                        }
+                    }
+                }
+                self.seen_event_count = events.len();
+            }
+            self.events_stamp = new_events_stamp;
         }
     }
 }

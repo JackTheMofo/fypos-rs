@@ -226,7 +226,7 @@ impl StartupTab {
                         .strong(),
                 );
                 ui.label(format!(
-                    "Target: {} — {}",
+                    "Target: {} - {}",
                     target.source.label(),
                     target.name
                 ));
